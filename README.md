@@ -65,7 +65,7 @@ with its AppArmor restriction active (see the table).
 
 | Evidence | Status |
 |---|---|
-| Offline suites: all 11 Nim unit/invariant/adversarial/latch/session/compaction/process/skills/MCP/web suites + 83 CLI integration + 25 certifier self-tests + 41 Rust TUI tests | pass on Nim 2.2.12 and Rust stable locally (`960d620`); Nim 1.6.14 + 2.2.x + Rust TUI matrices run in CI |
+| Offline suites: all 11 Nim unit/invariant/adversarial/latch/session/compaction/process/skills/MCP/web suites + 83 CLI integration + 25 certifier self-tests + 41 Rust TUI tests | pass on Nim 2.2.12 and Rust stable locally (**v0.9.1**); Nim 1.6.14 + 2.2.x + Rust TUI matrices run in CI |
 | Native Nim 2.x build and tests | pass on CI (Nim 2.2.x, ubuntu-24.04, unprivileged runner) |
 | Nim 2.2.4 semantic check (`nim check`) | 0 diagnostics in Malyutka sources |
 | Live Ollama tool calling on a real host (qwen3.5:27b): single + multi-call, sandboxed shell, model-issued escape attempt, live SIGKILL + restart | **certified**: [record](docs/certification/M1.2-calisota-20261007.md) (Ubuntu 22.04, Nim 2.2.12, bwrap 0.6.1) |
@@ -405,7 +405,7 @@ stated rather than hidden:
 
 ![Security and reliability hardening overview](docs/diagrams/18_hardening_overview.svg)
 
-A full-repository security and reliability audit (commit `960d620`) hardened five boundaries across the Nim harness, sandboxed web helper, and Rust TUI. The full dossier, threat-to-test matrix, verification log, and `.dot`/`.svg`/`.png` diagrams live in **[`docs/hardening-2026-12/`](docs/hardening-2026-12/README.md)**.
+A full-repository security and reliability audit (released in **v0.9.1**, commits `960d620` / `83241fd`) hardened five boundaries across the Nim harness, sandboxed web helper, and Rust TUI. The full dossier, threat-to-test matrix, verification log, and `.dot`/`.svg`/`.png` diagrams live in **[`docs/hardening-2026-12/`](docs/hardening-2026-12/README.md)**.
 
 - **Workspace file tools & sandbox broker ([diagram 19](docs/diagrams/19_filetools_fd_traversal.svg)):**
   - `search_files` now walks strictly from the validated workspace fd (`ws.fd`) via `openat`/`O_NOFOLLOW`/`fdopendir`/`fstatat`, eliminating intermediate-symlink escapes (`link/sub`) and TOCTOU path re-resolution, capping recursion depth, and supporting full `*`/`?` wildcard globs.

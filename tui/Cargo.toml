@@ -1,6 +1,6 @@
 [package]
 name = "malyutka-tui"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Hermes-style ratatui front end for the Malyutka (9M14) agent harness"
 license = "MIT"

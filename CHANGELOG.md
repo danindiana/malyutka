@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.9.1 — security and reliability hardening
+
+Full-repository security and reliability audit across the Nim harness, sandboxed web helper, and Rust TUI (dossier, threat matrix, verification log, and Graphviz diagrams 18–22 in `docs/hardening-2026-12/` and `docs/diagrams/`).
+
+- **Workspace & sandbox containment (I13):**
+  - Rewrote `search_files` to traverse strictly from `ws.fd` via `openat`/`O_NOFOLLOW`/`fdopendir`/`fstatat`, eliminating intermediate-symlink escapes (`link/sub`) and workspace-swap TOCTOU, capping recursion depth at 64, and fixing `*`/`?` wildcard globs.
+  - Added `O_NONBLOCK` before `fstat(S_ISREG)` in `readInWorkspace` so a workspace FIFO cannot hang the harness.
+  - Preserved existing regular-file permissions (`fstatat` + `0600` temp + `fchmod`) on `write_file` / `patch` so `0600` files stay private and `+x` scripts stay executable, plus parent-directory `fsync`.
+  - Switched `probeBwrap` to exclusive `0700` `mkdtemp`, and closed pipe descriptors on `fork()` failure in `spawnClean`.
+- **Web egress, IPv6 SSRF & HTTP/1.1 framing (I18):**
+  - Blocked deprecated IPv4-compatible IPv6 (`::/96`), IPv4-translated (`::ffff:0:0:0/96`), local-use NAT64 (`64:ff9b:1::/48`), and ORCHID (`2001:10::/28`, `2001:20::/28`) across `urlsafety` and `metadataFloor`; fixed `loopbackHost` to inspect parsed IPv6 bytes (`0:0:0:0:0:0:0:1`).
+  - URL-decoded query parameter names in `secretInUrl` (`?%74oken=...`), expanded credential token detection (`glpat-`, `AIza`, `ASIA`, `sk_live_`, `ghu_`/`ghr_`, `npm_`, `pypi-`, EC/DSA/PGP PEM keys), and tokenized search text on `&`, `?`, `/`.
+  - Fixed pipelined `1xx` response handling (preserving `leftover`, capped at 5), checked all `Transfer-Encoding` headers, enforced strict hex chunk sizes and `\r\n` terminators, reset `POST` to `GET` on redirects, stripped control characters inside HTML `<pre>` blocks, defanged `web_fetch` header tokens, validated `web-setup` port bounds, and moved deadlines to monotonic `getMonoTime()`.
+- **Terminal escape neutralization & approval/policy hardening (I14):**
+  - Added `sanitizeTerminal` in `events.nim` to neutralize C0, ESC, DEL, UTF-8 C1 (`U+0080`–`U+009F`, including CSI `U+009B`), and Unicode BiDi override/isolate controls in `ttyApprover` prompts and `consoleSink` logs.
+  - Switched approval timeouts to monotonic clocks, added `O_NONBLOCK` + in-loop byte caps to `readAllowlist`, and expanded `dangerousLayer` for chained `;rm`, `curl|python`/`perl`/`dash`, and `.git`/`.npmrc`/`.netrc`/`.pypirc`/`.gitconfig`/`.gitmodules` writes.
+- **State integrity, commitment-latch timing & provider resilience (I7, L1–L5):**
+  - Fixed `latch.nim` `JInt` timestamp decoding so integer timestamps enforce TTL expiry instead of decoding as `0.0`, and retried mandate ID collisions in `grant()`.
+  - Added `O_NONBLOCK` + `S_ISREG` + `st_uid == getuid()` + strict in-loop byte caps across journal, latch, session, archive, memory, and config readers; enforced `checkJournalPlacement` before loading state files (`web.json`, `memory.md`, `SOUL.md`); checked `realDir(root)` before `walkDir` in `skills.nim`; guaranteed MCP/tool shutdown on startup errors.
+  - Scrubbed provider `apiKey` from HTTP error snippets, rejected CR/LF in `apiKey`, bounded `await response.body` with the remaining monotonic timeout, validated `loadConfig` JSON object type and numeric bounds, and made `waitpid` EINTR-safe in `mcp.nim` and `web.nim`.
+- **Rust TUI (`malyutka-tui` 0.1.1):**
+  - Blocked CRLF/header injection in `ollama::host_port`, bounded HTTP reads to 4 MiB with write timeouts, and checked exact `HTTP/1.x 200` status lines.
+  - Added `transcript::sanitize` for transcript and approval modal rendering (wrapping `why`), gated `Event::Paste` over open modals/pickers, bounded non-symlink `/memory` reads to 16 KiB, and mapped exit code `7`.
+- **Documentation & tests:**
+  - Added regression tests across `test_core.nim`, `test_m2.nim`, `test_latch.nim`, `test_web.nim`, and `tui` unit tests (41 tests).
+  - Added `docs/hardening-2026-12/` and Graphviz diagrams 18–22 (`.dot`, `.png`, `.svg`) in `docs/diagrams/` and `diagrams/`.
+
 ## 0.9.0 web access (SPEC-011)
 
 ### Search (part 2)
