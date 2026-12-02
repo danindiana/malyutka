@@ -1,0 +1,47 @@
+digraph hardening_overview {
+    graph [bgcolor="#0d1117", rankdir=TB, fontname="Helvetica", fontcolor="#e6edf3", labelloc="t", fontsize=20,
+           label="18 · Security & Reliability Hardening Overview (2026-12-02 · commit 960d620)\n ", nodesep=0.35, ranksep=0.5];
+    node  [fontname="Helvetica", fontcolor="#e6edf3", color="#30363d", style="filled,rounded", shape=box, penwidth=2,
+           margin="0.22,0.14", fillcolor="#161b22", fontsize=11];
+    edge  [color="#8b949e", fontname="Helvetica", fontcolor="#adbac7", penwidth=1.5, arrowsize=0.85, fontsize=10];
+
+    subgraph cluster_ft {
+        label="1 · Workspace & Sandbox (I13)"; fontcolor="#3fb950"; color="#3fb950"; style="rounded";
+        ft_t [label="Threats\n• intermediate symlink in search_files\n• FIFO hang in read_file / patch\n• 0600→0644 mode widening on write\n• predictable /tmp probe dir", color="#f85149", fillcolor="#3a1518"];
+        ft_f [label="Hardening\n• openat/O_NOFOLLOW/fdopendir walk\n• O_NONBLOCK before fstat(S_ISREG)\n• fstatat + fchmod mode preservation\n• mkdtemp (0700) + fork fd cleanup", color="#3fb950", fillcolor="#12261e"];
+        ft_v [label="Pinned in\ntest_m2.nim · test_adversarial.nim", color="#39c5cf", fillcolor="#0d2e2e"];
+        ft_t -> ft_f -> ft_v;
+    }
+
+    subgraph cluster_web {
+        label="2 · Web Egress & SSRF (I18)"; fontcolor="#f0883e"; color="#f0883e"; style="rounded";
+        wb_t [label="Threats\n• ::/96, ::ffff:0:0:0/96, 64:ff9b:1::/48\n• URL-encoded ?%74oken= bypass\n• pipelined 1xx & chunk-framing bugs\n• ANSI escapes inside <pre>", color="#f85149", fillcolor="#3a1518"];
+        wb_f [label="Hardening\n• full IPv6 embedded-v4 + ORCHID blocks\n• decodeUrl(name) + expanded token rules\n• leftover-preserving 1xx + strict hex chunks\n• <pre> control strip + monotonic deadline", color="#f0883e", fillcolor="#2c1d11"];
+        wb_v [label="Pinned in\ntest_web.nim (SSRF + HTML + helper)", color="#39c5cf", fillcolor="#0d2e2e"];
+        wb_t -> wb_f -> wb_v;
+    }
+
+    subgraph cluster_term {
+        label="3 · Terminal & Policy (I14)"; fontcolor="#d29922"; color="#d29922"; style="rounded";
+        tm_t [label="Threats\n• ANSI ESC / C1 CSI / BiDi prompt spoof\n• wall-clock jumps on approval timeouts\n• chained ;rm / curl|python3 / .npmrc\n• allowlist FIFO hang & growth race", color="#f85149", fillcolor="#3a1518"];
+        tm_f [label="Hardening\n• sanitizeTerminal in ttyApprover & console\n• getMonoTime() approval deadlines\n• expanded dangerousShell & sensitivePath\n• O_NONBLOCK + in-loop byte cap", color="#d29922", fillcolor="#2b2111"];
+        tm_v [label="Pinned in\ntest_m2.nim (approval + policy)", color="#39c5cf", fillcolor="#0d2e2e"];
+        tm_t -> tm_f -> tm_v;
+    }
+
+    subgraph cluster_state {
+        label="4 · State, Latch & Provider (I7, L1–L5)"; fontcolor="#bc8cff"; color="#bc8cff"; style="rounded";
+        st_t [label="Threats\n• JInt latch timestamp decoded as 0.0\n• foreign/FIFO journal, session, config\n• stateDir loaded before placement check\n• provider key echo & unbounded body wait", color="#f85149", fillcolor="#3a1518"];
+        st_f [label="Hardening\n• exact JInt/JFloat latch decode + ID retry\n• O_NONBLOCK + uid + byte caps everywhere\n• checkJournalPlacement before state loads\n• key redaction, body timeout, MCP cleanup", color="#bc8cff", fillcolor="#211830"];
+        st_v [label="Pinned in\ntest_latch.nim · test_core.nim · integration.sh", color="#39c5cf", fillcolor="#0d2e2e"];
+        st_t -> st_f -> st_v;
+    }
+
+    subgraph cluster_tui {
+        label="5 · Rust TUI (tui/)"; fontcolor="#58a6ff"; color="#58a6ff"; style="rounded";
+        tu_t [label="Threats\n• CRLF Host injection in Ollama client\n• unbounded HTTP read & loose 200 match\n• ESC/BiDi in approval modal & transcript\n• paste behind modal · symlink /memory", color="#f85149", fillcolor="#3a1518"];
+        tu_f [label="Hardening\n• strict host_port + 4 MiB cap + HTTP/1.x 200\n• transcript::sanitize + wrapped approval why\n• gate Event::Paste when modals are open\n• non-symlink 16 KiB /memory + exit code 7", color="#58a6ff", fillcolor="#13294d"];
+        tu_v [label="Pinned in\ncargo test (41 tests) · clippy -D warnings", color="#39c5cf", fillcolor="#0d2e2e"];
+        tu_t -> tu_f -> tu_v;
+    }
+}

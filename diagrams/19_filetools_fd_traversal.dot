@@ -1,0 +1,52 @@
+digraph filetools_fd_traversal {
+    graph [bgcolor="#0d1117", rankdir=LR, fontname="Helvetica", fontcolor="#e6edf3", labelloc="t", fontsize=20,
+           label="19 · Workspace File-Tool Containment: FD-Pinned Traversal, Non-Blocking Reads & Mode Preservation (I13)\n ", nodesep=0.35, ranksep=0.45];
+    node  [fontname="Helvetica", fontcolor="#e6edf3", color="#30363d", style="filled,rounded", shape=box, penwidth=2,
+           margin="0.2,0.14", fillcolor="#161b22", fontsize=11];
+    edge  [color="#8b949e", fontname="Helvetica", fontcolor="#adbac7", penwidth=1.5, arrowsize=0.85, fontsize=10];
+
+    req [label="Model tool call\nread_file · search_files\nwrite_file · patch", color="#58a6ff", fillcolor="#13294d"];
+
+    subgraph cluster_ws {
+        label="openWorkspace(cfg.cwd)"; fontcolor="#bc8cff"; color="#bc8cff"; style="rounded,dashed";
+        wscheck [label="checkWorkspace()\nrealpath != /, $HOME,\nSystemDirs, /run|/proc|/sys|/dev", color="#bc8cff"];
+        wsfd    [label="ws.fd (O_PATH | O_DIRECTORY\n| O_NOFOLLOW | O_CLOEXEC)\nverified via /proc/self/fd", color="#3fb950", fillcolor="#12261e"];
+        wscheck -> wsfd;
+    }
+
+    subgraph cluster_search {
+        label="search_files (hardened)"; fontcolor="#3fb950"; color="#3fb950"; style="rounded";
+        s1 [label="splitRel(path)\nreject / .. NUL", color="#3fb950"];
+        s2 [label="walk each component:\nopenat(cur, c,\nO_NOFOLLOW | O_DIRECTORY)", color="#3fb950"];
+        s3 [label="fdopendir(dup) + readdir\nsorted, skip .git, depth ≤ 64", color="#3fb950"];
+        s4 [label="fstatat(dfd, name,\nAT_SYMLINK_NOFOLLOW)\nskip symlinks · matchGlob(*,?)", color="#3fb950"];
+        s1 -> s2 -> s3 -> s4;
+    }
+
+    subgraph cluster_read {
+        label="read_file / search_files read"; fontcolor="#39c5cf"; color="#39c5cf"; style="rounded";
+        r1 [label="openat(dfd, name,\nO_RDONLY | O_NONBLOCK |\nO_NOFOLLOW | O_CLOEXEC)", color="#39c5cf"];
+        r2 [label="fstat(fd) → S_ISREG?\nFIFO / device / dir rejected\nwithout blocking", color="#39c5cf"];
+        r3 [label="bounded read ≤ 256 KiB\nbinary check (NUL)", color="#39c5cf"];
+        r1 -> r2 -> r3;
+    }
+
+    subgraph cluster_write {
+        label="write_file / patch (atomic)"; fontcolor="#d29922"; color="#d29922"; style="rounded";
+        w1 [label="fstatat(dfd, name,\nAT_SYMLINK_NOFOLLOW)\nreject dir · capture mode", color="#d29922"];
+        w2 [label="openat(dfd, .malyutka-tmp-pid-seq,\nO_EXCL | O_NOFOLLOW,\n0600 if existing else 0644)", color="#d29922"];
+        w3 [label="writeAll + fchmod(existingMode)\n+ fsync(fd)", color="#d29922"];
+        w4 [label="renameat(dfd, tmp, dfd, name)\n+ fsync(dfd)\n(0600 stays 0600; 0755 stays +x)", color="#d29922"];
+        w1 -> w2 -> w3 -> w4;
+    }
+
+    blocked [label="Blocked escape vectors\n• evil_link/sub traversal\n• workspace swap TOCTOU\n• mkfifo read hang\n• 0600 secret → 0644 leak", color="#f85149", fillcolor="#3a1518"];
+
+    req -> wscheck;
+    wsfd -> s1 [label="search_files"];
+    wsfd -> r1 [label="read_file"];
+    wsfd -> w1 [label="write / patch"];
+    s4 -> r1 [label="regular file"];
+    s2 -> blocked [style=dashed, color="#f85149", label="ELOOP / ENOTDIR"];
+    r2 -> blocked [style=dashed, color="#f85149", label="non-S_ISREG"];
+}

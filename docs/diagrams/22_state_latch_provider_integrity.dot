@@ -1,0 +1,39 @@
+digraph state_latch_provider_integrity {
+    graph [bgcolor="#0d1117", rankdir=LR, fontname="Helvetica", fontcolor="#e6edf3", labelloc="t", fontsize=20,
+           label="22 · State-File Integrity, Commitment-Latch Timing & Provider Resilience\n ", nodesep=0.35, ranksep=0.45];
+    node  [fontname="Helvetica", fontcolor="#e6edf3", color="#30363d", style="filled,rounded", shape=box, penwidth=2,
+           margin="0.2,0.14", fillcolor="#161b22", fontsize=11];
+    edge  [color="#8b949e", fontname="Helvetica", fontcolor="#adbac7", penwidth=1.5, arrowsize=0.85, fontsize=10];
+
+    subgraph cluster_startup {
+        label="Startup Gate (malyutka.nim · config.nim)"; fontcolor="#58a6ff"; color="#58a6ff"; style="rounded";
+        c1 [label="loadConfig()\n• O_NONBLOCK + S_ISREG\n• ≤ 256 KiB · JObject check\n• positive/non-neg bounds", color="#58a6ff"];
+        c2 [label="checkJournalPlacement(\n  stateDir, cwd)\nruns BEFORE loading\nweb.json · memory.md · SOUL.md", color="#3fb950", fillcolor="#12261e"];
+        c3 [label="toolsFor(cfg) + defer shutdown\nMCP servers & bg processes\nreaped even if makeProvider fails", color="#bc8cff"];
+        c1 -> c2 -> c3;
+    }
+
+    subgraph cluster_files {
+        label="State & Operator File Hygiene"; fontcolor="#d29922"; color="#d29922"; style="rounded";
+        f1 [label="journal · latch · allowlist\nsession · archive · memory\n• O_NONBLOCK before fstat\n• O_NOFOLLOW + S_ISREG\n• st_uid == getuid()\n• strict in-loop byte cap", color="#d29922", fillcolor="#2b2111"];
+        f2 [label="skills.nim\n• realDir(root) BEFORE walkDir\n• saveSkill verifies uid & mode\n  (not group/world-writable)", color="#d29922"];
+        f3 [label="latch.nim\n• JInt timestamp decoded as\n  float(getInt), never 0.0\n  (enforces TTL expiry)\n• grant() retries ID collisions", color="#f0883e", fillcolor="#2c1d11"];
+    }
+
+    subgraph cluster_prov {
+        label="Provider & IPC Bounds"; fontcolor="#39c5cf"; color="#39c5cf"; style="rounded";
+        p1 [label="provider.nim\n• reject CR/LF in apiKey\n• monotonic remaining timeout\n  on await response.body\n• scrub apiKey from HTTP errors", color="#39c5cf", fillcolor="#0d2e2e"];
+        p2 [label="mcp.nim · web.nim · process.nim\n• getMonoTime() deadlines\n• EINTR-safe waitpid loops\n• UTF-8 safe truncation", color="#39c5cf"];
+    }
+
+    fail [label="Fail Closed\n• no FIFO hang\n• no expiry bypass\n• no key echo\n• no orphan MCP child", shape=oval, color="#f85149", fillcolor="#3a1518"];
+
+    c2 -> f1 [label="disjoint stateDir"];
+    c2 -> f2;
+    c2 -> f3;
+    c3 -> p1;
+    c3 -> p2;
+    f1 -> fail [style=dashed, color="#f85149", label="violation"];
+    f3 -> fail [style=dashed, color="#f85149", label="expired/corrupt"];
+    p1 -> fail [style=dashed, color="#f85149", label="timeout/error"];
+}

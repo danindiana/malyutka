@@ -44,6 +44,7 @@ The name and the green/amber terminal themes are visual identity only (see
 - [The sandbox](#the-sandbox)
 - [The journal](#the-journal)
 - [Security model and limits](#security-model-and-limits)
+- [Security and reliability hardening (2026-12)](#security-and-reliability-hardening-2026-12)
 - [Testing and certification](#testing-and-certification)
 - [Compiler support](#compiler-support)
 - [Repository layout](#repository-layout)
@@ -56,7 +57,7 @@ The name and the green/amber terminal themes are visual identity only (see
 
 ## Project status
 
-Design docs: [`docs/`](docs/README.md) (Hermes gap analysis, diagrams) · specs: [`spec/`](spec/README.md) · future work: [`todo/`](todo/README.md).
+Design docs: [`docs/`](docs/README.md) (Hermes gap analysis, diagrams, [security & reliability hardening dossier](docs/hardening-2026-12/README.md)) · specs: [`spec/`](spec/README.md) · future work: [`todo/`](todo/README.md).
 
 **v0.5.0: M1 (guidance loop) complete; M2 file tools, ASK approvals and the commitment latch, and M4-lite sessions/resume/memory added; M1.2 (integration certification)
 passed on a real host**, with one configuration still open: Ubuntu 24.04
@@ -64,7 +65,7 @@ with its AppArmor restriction active (see the table).
 
 | Evidence | Status |
 |---|---|
-| Offline suites: 333 unit/invariant/adversarial/latch/session/compaction/process/skills/MCP/web + 83 CLI integration | pass on Nim 1.6.14 and 2.2.12 locally (0.9.0); the Nim 1.6.14 matrix runs in CI |
+| Offline suites: all 11 Nim unit/invariant/adversarial/latch/session/compaction/process/skills/MCP/web suites + 83 CLI integration + 25 certifier self-tests + 41 Rust TUI tests | pass on Nim 2.2.12 and Rust stable locally (`960d620`); Nim 1.6.14 + 2.2.x + Rust TUI matrices run in CI |
 | Native Nim 2.x build and tests | pass on CI (Nim 2.2.x, ubuntu-24.04, unprivileged runner) |
 | Nim 2.2.4 semantic check (`nim check`) | 0 diagnostics in Malyutka sources |
 | Live Ollama tool calling on a real host (qwen3.5:27b): single + multi-call, sandboxed shell, model-issued escape attempt, live SIGKILL + restart | **certified**: [record](docs/certification/M1.2-calisota-20261007.md) (Ubuntu 22.04, Nim 2.2.12, bwrap 0.6.1) |
@@ -400,6 +401,41 @@ stated rather than hidden:
 
 ---
 
+## Security and reliability hardening (2026-12)
+
+![Security and reliability hardening overview](docs/diagrams/18_hardening_overview.svg)
+
+A full-repository security and reliability audit (commit `960d620`) hardened five boundaries across the Nim harness, sandboxed web helper, and Rust TUI. The full dossier, threat-to-test matrix, verification log, and `.dot`/`.svg`/`.png` diagrams live in **[`docs/hardening-2026-12/`](docs/hardening-2026-12/README.md)**.
+
+- **Workspace file tools & sandbox broker ([diagram 19](docs/diagrams/19_filetools_fd_traversal.svg)):**
+  - `search_files` now walks strictly from the validated workspace fd (`ws.fd`) via `openat`/`O_NOFOLLOW`/`fdopendir`/`fstatat`, eliminating intermediate-symlink escapes (`link/sub`) and TOCTOU path re-resolution, capping recursion depth, and supporting full `*`/`?` wildcard globs.
+  - `readInWorkspace` opens with `O_NONBLOCK` before `fstat(S_ISREG)` so a FIFO in the workspace cannot hang the harness; `writeInWorkspace` preserves existing regular-file permissions (`0600` secrets stay `0600`, `0755` scripts stay executable).
+  - `probeBwrap` creates an exclusive `0700` temp directory via `mkdtemp`, and `spawnClean` closes pipe descriptors on `fork()` failure.
+- **Web egress, IPv6 SSRF & HTTP/1.1 framing ([diagram 20](docs/diagrams/20_ipv6_ssrf_and_http_hardening.svg)):**
+  - Blocked deprecated IPv4-compatible IPv6 (`::/96`, e.g. `::169.254.169.254`), IPv4-translated (`::ffff:0:0:0/96`), local-use NAT64 (`64:ff9b:1::/48`), and ORCHID (`2001:10::/28`, `2001:20::/28`) across `urlsafety` and `metadataFloor`; fixed `loopbackHost` to inspect IPv6 bytes (`0:0:0:0:0:0:0:1`).
+  - URL-decoded query parameter names in `secretInUrl` (blocking `?%74oken=...`), expanded credential token detection (`glpat-`, `AIza`, `ASIA`, `sk_live_`, `ghu_`/`ghr_`, `npm_`, `pypi-`, EC/DSA/PGP private keys), and split search text on `&`, `?`, `/`.
+  - Fixed pipelined `1xx` header handling (preserving `leftover`, capped at 5), checked all `Transfer-Encoding` headers, validated strict hex chunk sizes and `\r\n` terminators, reset `POST` to `GET` on redirects, stripped control characters inside HTML `<pre>` blocks, defanged `web_fetch` header tokens, and moved deadlines to monotonic `getMonoTime()`.
+- **Terminal escape neutralization & approval/policy hardening ([diagram 21](docs/diagrams/21_terminal_and_tui_trust.svg)):**
+  - `sanitizeTerminal` neutralizes C0, ESC, DEL, UTF-8 C1 (`U+0080`–`U+009F`, including CSI `U+009B`), and Unicode BiDi override/isolate controls (`U+202E`, etc.) in `ttyApprover` prompts and `consoleSink` stderr logs.
+  - Approval timeouts use monotonic clocks; `readAllowlist` uses `O_NONBLOCK` + strict in-loop byte caps; `dangerousLayer` catches chained `;rm`, `curl|python`/`perl`/`dash`, and writes to `.git`, `.npmrc`, `.netrc`, `.pypirc`, `.gitconfig`, `.gitmodules`.
+- **State integrity, commitment-latch timing & provider resilience ([diagram 22](docs/diagrams/22_state_latch_provider_integrity.svg)):**
+  - Fixed `latch.nim` decoding of integer (`JInt`) timestamps so TTL expiration cannot be bypassed, and retried mandate ID collisions in `grant()`.
+  - Enforced `O_NONBLOCK` + `S_ISREG` + `st_uid == getuid()` + strict in-loop byte caps across journal, latch, session, archive, memory, and config readers; checked `stateDir` placement before reading `web.json`/`memory.md`/`SOUL.md`; verified `skills` directory safety before `walkDir` and on `saveSkill`.
+  - Scrubbed provider `apiKey` from HTTP error snippets, rejected CR/LF in `apiKey`, enforced remaining monotonic timeouts on `response.body`, and guaranteed MCP/tool shutdown on startup errors.
+- **Rust TUI hardening (`tui/`, [diagram 21](docs/diagrams/21_terminal_and_tui_trust.svg)):**
+  - Blocked CRLF/header injection in `ollama::host_port`, bounded Ollama HTTP reads to 4 MiB with write timeouts, and checked exact `HTTP/1.x 200` status lines.
+  - Added `transcript::sanitize` across transcript items and the approval modal (with multi-line wrapped `why`), gated `Event::Paste` over open modals/pickers, bounded non-symlink `/memory` reads to 16 KiB, and mapped exit code `7`.
+
+| Diagram | Focus | Formats |
+|---|---|---|
+| 18 · Hardening overview | All five hardened boundaries, threats, fixes, and test pins | [SVG](docs/diagrams/18_hardening_overview.svg) · [PNG](docs/diagrams/18_hardening_overview.png) · [DOT](docs/diagrams/18_hardening_overview.dot) |
+| 19 · File-tool FD traversal | `ws.fd` → `openat`/`O_NOFOLLOW`/`fdopendir`, `O_NONBLOCK`, `fchmod` | [SVG](docs/diagrams/19_filetools_fd_traversal.svg) · [PNG](docs/diagrams/19_filetools_fd_traversal.png) · [DOT](docs/diagrams/19_filetools_fd_traversal.dot) |
+| 20 · Web SSRF & HTTP framing | IPv6 embedded-IPv4 blocks, secret decoding, `1xx`/chunk framing | [SVG](docs/diagrams/20_ipv6_ssrf_and_http_hardening.svg) · [PNG](docs/diagrams/20_ipv6_ssrf_and_http_hardening.png) · [DOT](docs/diagrams/20_ipv6_ssrf_and_http_hardening.dot) |
+| 21 · Terminal & TUI trust | Escape/BiDi sanitization, modal paste gate, Ollama CRLF guard | [SVG](docs/diagrams/21_terminal_and_tui_trust.svg) · [PNG](docs/diagrams/21_terminal_and_tui_trust.png) · [DOT](docs/diagrams/21_terminal_and_tui_trust.dot) |
+| 22 · State, latch & provider | Placement order, `O_NONBLOCK`/uid hygiene, `JInt` TTL, key redaction | [SVG](docs/diagrams/22_state_latch_provider_integrity.svg) · [PNG](docs/diagrams/22_state_latch_provider_integrity.png) · [DOT](docs/diagrams/22_state_latch_provider_integrity.dot) |
+
+---
+
 ## Testing and certification
 
 ![Verification stack](docs/diagrams/06_verification.svg)
@@ -457,19 +493,27 @@ Nim-version notes are in `ARCHITECTURE.md`.
 
 ```
 src/malyutka.nim            CLI
+src/malyutka_web.nim        sandboxed TLS/HTML web helper (SPEC-011)
 src/malyutka/
   core.nim                  guidance loop, transcript validator
   provider.nim              provider ABI, scripted mock, OpenAI-compatible adapter
   tools.nim                 capability registry (realm, effect ceiling, schema)
+  filetools.nim             fd-pinned workspace read/search/write/patch/todo
   policy.nim                policy kernel (monotonic layer composition)
+  approval.nim              ASK approvers, checksummed allowlist, grant store
   sandbox.nim               bubblewrap broker, fd-pinned workspace, bounded spawn
   journal.nim               write-ahead journal, strict decoder, liveness
   latch.nim                 commitment latch: mandate log, scopes, budgets
-  events.nim                canonical JSONL events + themed console view
+  urlsafety.nim             IPv4/IPv6 SSRF & metadata floor, secret-leak checks
+  httpfetch.nim, htmltext.nim, web.nim, websearch.nim, websetup.nim
+  mcp.nim, process.nim, skills.nim, memory.nim, compact.nim
+  events.nim                canonical JSONL events + sanitized console view
   session.nim, config.nim, types.nim
-tests/                      suites, fake providers, certification scripts
+tui/                        Rust terminal UI (ratatui + crossterm)
+tests/                      11 Nim suites, CLI integration, certifier & self-tests
 tools/release.sh            source release builder (refuses binaries)
-docs/diagrams/              .dot sources + rendered .svg/.png (render.sh)
+docs/diagrams/              22 .dot sources + rendered .svg/.png (render.sh)
+docs/hardening-2026-12/     2026-12 security & reliability hardening dossier
 ARCHITECTURE.md             design, invariants, corrections
 SECURITY.md                 claims, limits, reporting
 CHANGELOG.md                every release, every audit finding
