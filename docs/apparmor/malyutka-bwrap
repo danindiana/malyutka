@@ -1,0 +1,24 @@
+# AppArmor profile for bubblewrap (/usr/bin/bwrap) on Ubuntu 24.04+
+#
+# Ubuntu 24.04 enables `kernel.apparmor_restrict_unprivileged_userns=1` by
+# default, which blocks unprivileged user namespaces (needed by bwrap) unless
+# the executable has a profile granting `userns`.
+#
+# This profile grants `userns` ONLY to /usr/bin/bwrap so you do NOT have to
+# disable userns restriction system-wide with sysctl.
+#
+# Install:
+#   sudo install -m 0644 docs/apparmor/malyutka-bwrap /etc/apparmor.d/malyutka-bwrap
+#   sudo apparmor_parser -r /etc/apparmor.d/malyutka-bwrap
+# Verify:
+#   ./malyutka doctor    # should report: sandbox: bwrap OK (/usr/bin/bwrap)
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile malyutka-bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides.
+  include if exists <local/malyutka-bwrap>
+}

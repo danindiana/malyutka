@@ -63,6 +63,28 @@ proc shutdownTools(registry: ToolRegistry): int =
       try: result += spec.shutdown()
       except CatchableError: discard
 
+proc nextWithRetry(p: Provider; messages: seq[Message]; schemas: JsonNode;
+                   cfg: AgentConfig; em: Emitter): Future[ModelAction] {.async.} =
+  ## Retries ONLY side-effect-free model requests on TransientProviderError (HTTP 5xx,
+  ## timeouts, transport errors). Never retries 4xx or tool calls. No await inside
+  ## except blocks (Nim 1.6 async compatibility).
+  let maxRetries = max(0, cfg.providerRetries)
+  var attempt = 0
+  while true:
+    var retryReason = ""
+    try:
+      return await p.next(messages, schemas)
+    except TransientProviderError as e:
+      if attempt >= maxRetries: raise
+      retryReason = e.msg
+    let delayMs = if cfg.providerRetryBackoffMs <= 0: 0
+                  else: min(8000, cfg.providerRetryBackoffMs * (1 shl min(attempt, 4)))
+    inc attempt
+    discard em.emit("provider.retry", %*{"attempt": attempt, "maxRetries": maxRetries,
+      "backoffMs": delayMs, "reason": retryReason})
+    if delayMs > 0:
+      await sleepAsync(delayMs)
+
 proc runAgentBody(p: Provider; task: string; cfg: AgentConfig;
                registry: ToolRegistry; layers: seq[PolicyLayer];
                sink: EventSink; runId: string;
@@ -229,7 +251,7 @@ proc runAgentBody(p: Provider; task: string; cfg: AgentConfig;
         reap()
         save("halted")
         return
-    let action = await p.next(result.messages, schemas)
+    let action = await nextWithRetry(p, result.messages, schemas, cfg, em)
     if action.kind == makFinal:
       result.messages.add msg(rAssistant, action.text)
       discard em.emit("agent.final", %*{"step": step, "text": action.text})

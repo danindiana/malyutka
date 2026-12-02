@@ -47,7 +47,7 @@
 ## adversary with the operator's uid (that needs a keyed hash chain or an
 ## external append-only service).
 
-import std/[json, os, posix, strutils, sysrand, tables, times]
+import std/[algorithm, json, os, posix, sets, strutils, sysrand, tables, times]
 
 proc c_flock(fd: cint; op: cint): cint {.importc: "flock", header: "<sys/file.h>".}
 var
@@ -411,3 +411,69 @@ proc unknownOutcomes*(scan: JournalScan): seq[ActionSummary] =
 
 proc unknownOutcomes*(path = defaultJournalPath()): seq[ActionSummary] =
   unknownOutcomes(scanJournal(path))
+
+proc gcLocks*(path = defaultJournalPath(); dryRun = false): tuple[removed, kept: seq[string]] =
+  ## Safely removes stale writer lock files under <state>/runs/*.lock.
+  ## A lock file is removed ONLY if:
+  ##   1. The journal is not corrupt (checked under LOCK_EX);
+  ##   2. The writer has NO started-without-outcome action (asUnknownOutcome,
+  ##      asInProgress, asOwnerUnknown);
+  ##   3. The lock file is a regular file owned by the operator (no symlinks);
+  ##   4. We acquire a non-blocking exclusive flock on it (proving the writer is dead).
+  ## Removing a lock while a run is alive or an action is unresolved would turn
+  ## liveness into OWNER_STATUS_UNKNOWN, so both are strictly protected.
+  let runsDir = parentDir(path) / "runs"
+  var rst: Stat
+  if lstat(cstring(runsDir), rst) != 0 or S_ISLNK(rst.st_mode) or not S_ISDIR(rst.st_mode):
+    return
+  let jfd = openForRead(path)
+  if jfd >= 0:
+    if c_flock(jfd, LOCK_EX) != 0:
+      discard posix.close(jfd)
+      raise newException(JournalError, "journal lock failed: " & $strerror(errno))
+  defer:
+    if jfd >= 0:
+      discard c_flock(jfd, LOCK_UN)
+      discard posix.close(jfd)
+  let scan = if jfd >= 0: scanContent(readFd(jfd), livenessFor(path))
+             else: scanContent("", livenessFor(path))
+  if scan.health == jhCorrupt:
+    raise newException(JournalError, "refusing lock GC on corrupt journal (" &
+      scan.problems.join("; ") & ")")
+  var protected = initHashSet[string]()
+  for a in scan.actions:
+    if a.state in {asUnknownOutcome, asInProgress, asOwnerUnknown}:
+      protected.incl safeName(a.owner)
+  var entries: seq[string]
+  for _, p in walkDir(runsDir):
+    let fname = extractFilename(p)
+    if fname.endsWith(".lock"): entries.add fname
+  entries.sort()
+  for fname in entries:
+    let writerKey = fname[0 .. ^6]
+    let full = runsDir / fname
+    if writerKey in protected:
+      result.kept.add fname
+      continue
+    let lfd = posix.open(cstring(full), O_RDONLY or lO_NONBLOCK or O_CLOEXEC or lO_NOFOLLOW)
+    if lfd < 0:
+      result.kept.add fname
+      continue
+    var st: Stat
+    if fstat(lfd, st) != 0 or not S_ISREG(st.st_mode) or st.st_uid != getuid():
+      discard posix.close(lfd)
+      result.kept.add fname
+      continue
+    if c_flock(lfd, LOCK_EX or LOCK_NB) != 0:
+      discard posix.close(lfd)
+      result.kept.add fname
+      continue
+    if not dryRun:
+      if posix.unlink(cstring(full)) == 0:
+        result.removed.add fname
+      else:
+        result.kept.add fname
+    else:
+      result.removed.add fname
+    discard c_flock(lfd, LOCK_UN)
+    discard posix.close(lfd)

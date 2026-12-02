@@ -146,6 +146,10 @@ proc consoleSink*(theme: Theme): EventSink =
       tag = "DONE"; detail = short(payload{"text"}.getStr, 200)
     of "agent.halt":
       tag = "HALT"; detail = payload{"reason"}.getStr
+    of "provider.retry":
+      tag = "RTRY"; detail = "attempt " & $payload{"attempt"}.getInt & "/" &
+        $payload{"maxRetries"}.getInt & " in " & $payload{"backoffMs"}.getInt & "ms: " &
+        short(payload{"reason"}.getStr, 120)
     else:
       tag = "EVT "; detail = kind & " " & short($payload)
     stderr.writeLine(themed(theme, "  " & seqPart & " " & tag & "  " & sanitizeTerminal(detail)))

@@ -4,6 +4,7 @@
 |---|---|
 | [`hermes-gap-analysis.md`](hermes-gap-analysis.md) | Prioritised list of Hermes-agent features Malyutka lacks, and where each lands |
 | [`hardening-2026-12/`](hardening-2026-12/README.md) | 2026-12 security & reliability hardening dossier, threat matrix, and verification log (`960d620`) |
+| [`apparmor/`](apparmor/README.md) | Minimal Ubuntu 24.04 AppArmor profile granting `userns` to `/usr/bin/bwrap` only |
 | [`../ARCHITECTURE.md`](../ARCHITECTURE.md) | Authority pipeline and the invariant table (I1–I12, P) |
 | [`../spec/`](../spec/README.md) | Specifications for work in flight |
 | [`../todo/`](../todo/README.md) | Prioritised backlog and explicit non-goals |

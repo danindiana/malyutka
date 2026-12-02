@@ -629,3 +629,56 @@ suite "three-state liveness (0.3.4)":
     check writerLiveness(j.path, j.writer) == lvAlive
     j.close()
     check writerLiveness(j.path, j.writer) == lvDead
+
+suite "journal lock-file GC":
+  test "gcLocks removes dead completed locks, keeps alive, unresolved, and symlinked locks":
+    let dir = testTmp / "gc-locks"
+    removeDir(dir)
+    let jpath = dir / "journal.jsonl"
+    # 1. Dead writer whose action completed -> SAFE to remove
+    let jDone = openJournal(jpath, writer = "done")
+    jDone.append(%*{"rec": "intent", "action": "DONE-1", "tool": "shell", "args": {}})
+    jDone.append(%*{"rec": "decision", "action": "DONE-1", "verdict": "ALLOW"})
+    jDone.append(%*{"rec": "started", "action": "DONE-1"})
+    jDone.append(%*{"rec": "outcome", "action": "DONE-1", "state": "COMPLETED", "ok": true})
+    let doneLock = jDone.writer & ".lock"
+    jDone.close()
+    # 2. Dead writer with UNKNOWN_OUTCOME -> MUST KEEP (otherwise becomes OWNER_STATUS_UNKNOWN)
+    let jUnk = openJournal(jpath, writer = "unk")
+    jUnk.append(%*{"rec": "intent", "action": "UNK-1", "tool": "shell", "args": {}})
+    jUnk.append(%*{"rec": "decision", "action": "UNK-1", "verdict": "ALLOW"})
+    jUnk.append(%*{"rec": "started", "action": "UNK-1"})
+    let unkLock = jUnk.writer & ".lock"
+    jUnk.close()
+    # 3. Alive writer -> MUST KEEP
+    let jLive = openJournal(jpath, writer = "live")
+    defer: jLive.close()
+    let liveLock = jLive.writer & ".lock"
+    # 4. Symlinked lock file -> MUST KEEP (never unlink symlinks)
+    let decoy = testTmp / "gc-decoy"
+    writeFile(decoy, "x")
+    createSymlink(decoy, dir / "runs" / "sym.lock")
+
+    let dry = gcLocks(jpath, dryRun = true)
+    check doneLock in dry.removed
+    check unkLock in dry.kept and liveLock in dry.kept and "sym.lock" in dry.kept
+    check fileExists(dir / "runs" / doneLock)
+
+    let res = gcLocks(jpath, dryRun = false)
+    check doneLock in res.removed
+    check not fileExists(dir / "runs" / doneLock)
+    check fileExists(dir / "runs" / unkLock)
+    check fileExists(dir / "runs" / liveLock)
+    check symlinkExists(dir / "runs" / "sym.lock")
+    # Unresolved action still reads as UNKNOWN_OUTCOME, not OWNER_STATUS_UNKNOWN
+    let scan = scanJournal(jpath)
+    check scan.unknownOutcomes.len == 1 and scan.ownerUnknown.len == 0
+
+  test "gcLocks refuses a corrupt journal":
+    let dir = testTmp / "gc-corrupt"
+    removeDir(dir)
+    let jpath = dir / "journal.jsonl"
+    let j = openJournal(jpath, writer = "c")
+    j.close()
+    writeFile(jpath, "{\"rec\":\"intent\",\"action\":\"bad\"}\n")
+    expect JournalError: discard gcLocks(jpath)

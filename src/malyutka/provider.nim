@@ -1,8 +1,11 @@
 import std/[asyncdispatch, httpclient, json, monotimes, strutils, times]
 import ./types
 
-type Provider* = ref object of RootObj
-  name*: string
+type
+  TransientProviderError* = object of IOError
+    ## Transient model-request failure (HTTP 5xx, timeout, transport error): safe to retry.
+  Provider* = ref object of RootObj
+    name*: string
 
 method next*(p: Provider; messages: seq[Message]; tools: JsonNode): Future[ModelAction] {.base, async.} =
   raise newException(CatchableError, "Provider.next not implemented")
@@ -126,18 +129,27 @@ method next*(p: OpenAICompatProvider; messages: seq[Message]; tools: JsonNode): 
     let fut = client.request(endpoint(p.baseUrl), httpMethod = HttpPost, body = $body)
     let inTime = await fut.withTimeout(p.timeoutMs)
     if not inTime:
-      raise newException(IOError, "provider timed out after " & $(p.timeoutMs div 1000) & "s")
-    let response = fut.read
+      raise newException(TransientProviderError, "provider timed out after " & $(p.timeoutMs div 1000) & "s")
+    var response: AsyncResponse
+    try: response = fut.read
+    except OSError, ProtocolError, HttpRequestError:
+      raise newException(TransientProviderError, "provider transport error: " & getCurrentExceptionMsg())
     let leftMs = max(1, int((deadline - getMonoTime()).inMilliseconds))
     let bodyFut = response.body
     let bodyInTime = await bodyFut.withTimeout(leftMs)
     if not bodyInTime:
-      raise newException(IOError, "provider body timed out after " & $(p.timeoutMs div 1000) & "s")
-    let raw = bodyFut.read
+      raise newException(TransientProviderError, "provider body timed out after " & $(p.timeoutMs div 1000) & "s")
+    var raw: string
+    try: raw = bodyFut.read
+    except OSError, ProtocolError, HttpRequestError:
+      raise newException(TransientProviderError, "provider body read error: " & getCurrentExceptionMsg())
     if response.code.int < 200 or response.code.int >= 300:
       var snippet = if raw.len > 500: raw[0 ..< 500] & "..." else: raw
       if p.apiKey.len > 0: snippet = snippet.replace(p.apiKey, "[redacted]")
-      raise newException(IOError, "provider HTTP " & $response.code.int & ": " & snippet)
+      let msg = "provider HTTP " & $response.code.int & ": " & snippet
+      if response.code.int >= 500 and response.code.int < 600:
+        raise newException(TransientProviderError, msg)
+      raise newException(IOError, msg)
     var payload: JsonNode
     try: payload = parseJson(raw)
     except JsonParsingError:

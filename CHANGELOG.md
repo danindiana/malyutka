@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.10.0 — provider retry, trajectory export, lock-file GC & AppArmor profile
+
+Delivered P2 backlog items (`todo/P2-provider-retry.md`, `todo/P2-trajectories.md`) and operational housekeeping:
+
+- **Provider retry on transient errors** (`--provider-retries:N`, default `2`, `0` = off; `providerRetries` in config):
+  - Retries only side-effect-free model requests (`p.next`) with bounded exponential backoff on HTTP 5xx, request/body timeouts, and transport errors (`TransientProviderError`).
+  - **Never** retries HTTP 4xx, bad API keys, non-JSON responses, or tool calls.
+  - Emits canonical `provider.retry` events (`attempt`, `maxRetries`, `backoffMs`, `reason`), surfaced in `consoleSink` (`RTRY`) and the Rust TUI (`malyutka-tui` 0.1.2).
+- **Trajectory export** (`src/malyutka/trajectory.nim`, `malyutka sessions --export[:all|last|ID] [--out:PATH] [--no-system]`):
+  - Pure read-side export correlating saved sessions (in OpenAI wire format) with write-ahead journal outcomes (`COMPLETED`, `FAILED`, `DENIED`, `UNKNOWN_OUTCOME`, etc.) and token/action statistics into canonical `trajectory/1` JSONL for evaluation and training (M8 harness laboratory).
+  - Fails closed on corrupt journals; writes `--out:PATH` atomically (`0600`, `O_NOFOLLOW`) and refuses to overwrite symlinks or directories.
+- **Safe journal lock-file GC** (`journal.gcLocks`, `malyutka journal --gc-locks [--dry-run]`):
+  - Under an exclusive journal lock, removes dead-writer `<state>/runs/*.lock` files **only** when the journal is healthy, the lock file is an operator-owned regular file whose non-blocking `flock` is free, and the writer has zero unresolved started actions (protecting alive runs, unresolved `UNKNOWN_OUTCOME` actions, and symlinks).
+- **Ubuntu 24.04 AppArmor profile** (`docs/apparmor/malyutka-bwrap`, `docs/apparmor/README.md`):
+  - Minimal profile granting `userns` only to `/usr/bin/bwrap` without relaxing `kernel.apparmor_restrict_unprivileged_userns` system-wide.
+- **Tests:** added unit tests in `test_core.nim`, `test_sessions.nim`, `test_invariants.nim`, `tui` (`cargo test`: 42 tests), and end-to-end CLI integration tests in `tests/integration.sh` (87 checks).
+
 ## 0.9.1 — security and reliability hardening
 
 Full-repository security and reliability audit across the Nim harness, sandboxed web helper, and Rust TUI (dossier, threat matrix, verification log, and Graphviz diagrams 18–22 in `docs/hardening-2026-12/` and `docs/diagrams/`).

@@ -1,7 +1,7 @@
 import std/[asyncdispatch, json, os, parseopt, posix, strutils, tables, terminal]
-import malyutka/[types, provider, core, session, events, config, sandbox, journal, approval, memory, latch, tools, web, policy, websetup]
+import malyutka/[types, provider, core, session, events, config, sandbox, journal, approval, memory, latch, tools, web, policy, websetup, trajectory]
 
-const Version = "0.9.1"
+const Version = "0.10.0"
 
 proc usage() =
   echo """malyutka // 9M14 - Linux-native Nim agent harness (v""" & Version & """)
@@ -15,10 +15,14 @@ Usage:
   malyutka sessions [--json]           List saved sessions (newest first)
   malyutka sessions --show:ID          Print a session transcript
   malyutka sessions --search:TEXT      Ranked search over transcripts (--limit:N, --json)
+  malyutka sessions --export[:ID|last|all] [--out:PATH] [--no-system]
+                                       Export sessions + journal outcomes as JSONL trajectories
   malyutka journal                     Journal health + actions with unknown outcome
   malyutka journal --reconcile:ID --as:completed|failed|not-executed
                                        Record the outcome you established for an action
   malyutka journal --ack:ID            Mark it seen, outcome still unknown
+  malyutka journal --gc-locks [--dry-run]
+                                       Remove stale dead-writer lock files (never active/unresolved)
   malyutka mandate                     List mandates and mandate-log health
   malyutka mandate --grant --tools:a,b --max-effect:B2 --actions:N --ttl:SEC --goal:TEXT
                                        Propose and approve a mandate in one step
@@ -59,6 +63,7 @@ Options:
   --max-steps:N              Guidance-loop budget (default 16)
   --repeat-limit:N           Halt after N identical consecutive calls (default 3, 0=off)
   --request-timeout:SEC      Provider request timeout (default 300)
+  --provider-retries:N       Retries on transient 5xx/timeout errors (default 2, 0=off)
   --theme:warsaw|nato|plain  Console theme
   --json                     Emit canonical JSONL events on stdout
   --ask-from:B0..B4          Approval layer: effects at or above this class ASK
@@ -175,14 +180,29 @@ proc mandateCmd() =
 
 proc journalCmd() =
   var ack, reconcile, asState = ""
+  var doGcLocks, dryRun = false
   for kind, key, val in getopt(commandLineParams()[1 .. ^1]):
     if kind == cmdLongOption:
       case key
       of "ack": ack = val
       of "reconcile": reconcile = val
       of "as": asState = val.toUpperAscii.replace("-", "_")
+      of "gc-locks": doGcLocks = true
+      of "dry-run": dryRun = true
       else: stderr.writeLine("error: unknown option --" & key); quit(2)
   let path = journalPath()
+  if doGcLocks:
+    if ack.len > 0 or reconcile.len > 0:
+      stderr.writeLine("error: --gc-locks cannot be combined with --ack or --reconcile"); quit(2)
+    try:
+      let r = gcLocks(path, dryRun = dryRun)
+      echo (if dryRun: "would remove " else: "removed "), r.removed.len,
+           " stale lock file(s); kept ", r.kept.len
+      for f in r.removed: echo "  ", (if dryRun: "would remove: " else: "removed: "), f
+      quit(0)
+    except JournalError as e:
+      stderr.writeLine("error: " & e.msg)
+      quit(if "corrupt" in e.msg.toLowerAscii: 6 else: 5)
   let target = if ack.len > 0: ack else: reconcile
   if target.len > 0:
     if ack.len > 0 and reconcile.len > 0:
@@ -257,7 +277,9 @@ proc journalCmd() =
 
 proc sessionsCmd() =
   var asJson = false
-  var show, search = ""
+  var show, search, exportSpec, outPath = ""
+  var doExport = false
+  var includeSystem = true
   var limit = 10
   for kind, key, val in getopt(commandLineParams()[1 .. ^1]):
     if kind == cmdLongOption:
@@ -266,9 +288,22 @@ proc sessionsCmd() =
       of "show": show = val
       of "search": search = val
       of "limit": limit = parseInt(val)
+      of "export":
+        doExport = true
+        exportSpec = if val.len > 0: val else: "all"
+      of "out": outPath = val
+      of "no-system": includeSystem = false
       else: stderr.writeLine("error: unknown option --" & key); quit(2)
   let dir = stateDir() / "sessions"
   try:
+    if doExport:
+      let recs = exportTrajectories(dir, journalPath(), exportSpec, includeSystem)
+      if outPath.len > 0:
+        writeTrajectories(outPath, recs)
+        stderr.writeLine("exported " & $recs.len & " trajectory record(s) to " & outPath)
+      else:
+        for r in recs: echo $r
+      quit(0)
     if show.len > 0:
       let s = loadSession(resolveSession(dir, show))
       echo "session ", s.runId, "  status=", s.meta.status, "  parent=", (if s.meta.parent.len > 0: s.meta.parent else: "-")
@@ -304,6 +339,10 @@ proc sessionsCmd() =
     quit(0)
   except SessionError as e:
     stderr.writeLine("error: " & e.msg); quit(2)
+  except JournalError as e:
+    stderr.writeLine("error: " & e.msg); quit(6)
+  except IOError as e:
+    stderr.writeLine("error: " & e.msg); quit(1)
 
 proc doctor() =
   echo "malyutka: ", Version
@@ -429,6 +468,7 @@ proc main() =
         of "max-steps": cfg.maxSteps = parseInt(val)
         of "repeat-limit": cfg.repeatLimit = parseInt(val)
         of "request-timeout": cfg.requestTimeoutSec = parseInt(val)
+        of "provider-retries": cfg.providerRetries = parseInt(val)
         of "theme": cfg.theme = parseTheme(val)
         of "json": cfg.jsonEvents = true
         of "ask-from": (cfg.askEnabled = true; cfg.askFrom = parseEffect(val))
@@ -470,6 +510,8 @@ proc main() =
     else: cfg.soul = txt
   if cfg.approvalTimeoutSec < 1:
     stderr.writeLine("error: --approval-timeout must be >= 1"); quit(2)
+  if cfg.providerRetries < 0:
+    stderr.writeLine("error: --provider-retries must be >= 0"); quit(2)
   if cfg.unconfinedHost and not (cfg.allowShell or cfg.allowMcp or cfg.allowWeb):
     stderr.writeLine("warning: --unconfined-host has no effect without --allow-shell, --mcp, or --web")
 

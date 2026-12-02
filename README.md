@@ -65,7 +65,7 @@ with its AppArmor restriction active (see the table).
 
 | Evidence | Status |
 |---|---|
-| Offline suites: all 11 Nim unit/invariant/adversarial/latch/session/compaction/process/skills/MCP/web suites + 83 CLI integration + 25 certifier self-tests + 41 Rust TUI tests | pass on Nim 2.2.12 and Rust stable locally (**v0.9.1**); Nim 1.6.14 + 2.2.x + Rust TUI matrices run in CI |
+| Offline suites: all 11 Nim unit/invariant/adversarial/latch/session/compaction/process/skills/MCP/web suites + 87 CLI integration + 25 certifier self-tests + 42 Rust TUI tests | pass on Nim 2.2.12 and Rust stable locally (**v0.10.0**); Nim 1.6.14 + 2.2.x + Rust TUI matrices run in CI |
 | Native Nim 2.x build and tests | pass on CI (Nim 2.2.x, ubuntu-24.04, unprivileged runner) |
 | Nim 2.2.4 semantic check (`nim check`) | 0 diagnostics in Malyutka sources |
 | Live Ollama tool calling on a real host (qwen3.5:27b): single + multi-call, sandboxed shell, model-issued escape attempt, live SIGKILL + restart | **certified**: [record](docs/certification/M1.2-calisota-20261007.md) (Ubuntu 22.04, Nim 2.2.12, bwrap 0.6.1) |
@@ -142,8 +142,7 @@ which blocks bubblewrap. `./malyutka doctor` runs the exact sandbox used for
 tools and tells you whether it works. If it reports the sandbox unavailable,
 there are two options:
 
-- **Preferred:** an AppArmor profile that grants `userns` to
-  `/usr/bin/bwrap` only.
+- **Preferred:** install the bundled AppArmor profile [`docs/apparmor/malyutka-bwrap`](docs/apparmor/README.md), which grants `userns` to `/usr/bin/bwrap` only.
 - **System-wide:** `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
   This is simpler, but it relaxes a hardening measure for every program,
   which is fine on a disposable CI runner (as this repository's CI does) and
@@ -157,9 +156,10 @@ there are two options:
 malyutka run [options] <task>
 malyutka doctor
 malyutka journal                     Journal health + actions with unknown outcome
-malyutka sessions [--json]           list saved sessions; --show:ID, --search:TEXT
+malyutka sessions [--json]           list saved sessions; --show:ID, --search:TEXT, --export[:all|last|ID]
 malyutka journal --reconcile:ID --as:completed|failed|not-executed
 malyutka journal --ack:ID            Mark it seen, outcome still unknown
+malyutka journal --gc-locks [--dry-run]  Remove stale dead-writer lock files (never active/unresolved)
 malyutka mandate                     Mandates and mandate-log health
 malyutka mandate --grant --tools:shell --max-effect:B2 --actions:N --ttl:SEC --goal:TEXT
 malyutka mandate --approve:ID [--digest:CRC] | --revoke:ID | --resume:ID
@@ -192,6 +192,7 @@ malyutka mandate --approve:ID [--digest:CRC] | --revoke:ID | --resume:ID
 | `--max-steps:N` | guidance-loop budget (default 16) |
 | `--repeat-limit:N` | halt after N identical consecutive tool calls (default 3; 0 = off) |
 | `--request-timeout:SEC` | provider request timeout (default 300) |
+| `--provider-retries:N` | bounded retries with backoff on transient HTTP 5xx, timeouts, and transport errors (default 2, `0` = off; never retries 4xx or tool calls; emits `provider.retry`) |
 | `--theme:warsaw\|nato\|plain` | console theme: green phosphor, amber, or no colour |
 | `--json` | canonical JSONL events on stdout (for replay and metrics) |
 | `--config:PATH` | JSON config file (see `config.example.json`) |
@@ -508,10 +509,11 @@ src/malyutka/
   httpfetch.nim, htmltext.nim, web.nim, websearch.nim, websetup.nim
   mcp.nim, process.nim, skills.nim, memory.nim, compact.nim
   events.nim                canonical JSONL events + sanitized console view
-  session.nim, config.nim, types.nim
+  session.nim, trajectory.nim, config.nim, types.nim
 tui/                        Rust terminal UI (ratatui + crossterm)
 tests/                      11 Nim suites, CLI integration, certifier & self-tests
 tools/release.sh            source release builder (refuses binaries)
+docs/apparmor/              Ubuntu 24.04 AppArmor profile for /usr/bin/bwrap
 docs/diagrams/              22 .dot sources + rendered .svg/.png (render.sh)
 docs/hardening-2026-12/     2026-12 security & reliability hardening dossier
 ARCHITECTURE.md             design, invariants, corrections

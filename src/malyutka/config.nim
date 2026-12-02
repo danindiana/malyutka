@@ -91,6 +91,7 @@ proc loadConfig*(path: string; base = defaultConfig()): AgentConfig =
   if j.hasKey("maxOutputBytes"): result.maxOutputBytes = j["maxOutputBytes"].getInt
   if j.hasKey("repeatLimit"): result.repeatLimit = j["repeatLimit"].getInt
   if j.hasKey("requestTimeoutSec"): result.requestTimeoutSec = j["requestTimeoutSec"].getInt
+  if j.hasKey("providerRetries"): result.providerRetries = j["providerRetries"].getInt
   if j.hasKey("theme"): result.theme = parseTheme(j["theme"].getStr)
   if j.hasKey("askFrom"):
     result.askEnabled = true
@@ -108,3 +109,4 @@ proc loadConfig*(path: string; base = defaultConfig()): AgentConfig =
   if result.limitMemoryMb < 0: raise newException(ValueError, "limitMemoryMb must be >= 0")
   if result.limitPids < 0: raise newException(ValueError, "limitPids must be >= 0")
   if result.scopeMissLimit < 0: raise newException(ValueError, "scopeMissLimit must be >= 0")
+  if result.providerRetries < 0: raise newException(ValueError, "providerRetries must be >= 0")

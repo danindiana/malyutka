@@ -15,7 +15,7 @@ const
   MaxConfigBytes = 64 * 1024
   MaxServers = 16
   MaxMessagesPerRequest = 10_000
-  ClientVersion = "0.9.1"
+  ClientVersion = "0.10.0"
   ProtocolVersion = "2024-11-05"
   MaxResultBytes* = 64 * 1024
 
