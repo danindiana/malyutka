@@ -1,4 +1,4 @@
-import std/[asyncdispatch, httpclient, json, strutils]
+import std/[asyncdispatch, httpclient, json, monotimes, strutils, times]
 import ./types
 
 type Provider* = ref object of RootObj
@@ -111,10 +111,13 @@ proc parseResponse*(p: OpenAICompatProvider; payload: JsonNode): ModelAction =
   ModelAction(kind: makFinal, text: text)
 
 method next*(p: OpenAICompatProvider; messages: seq[Message]; tools: JsonNode): Future[ModelAction] {.async.} =
+  if '\r' in p.apiKey or '\n' in p.apiKey:
+    raise newException(IOError, "API key contains control characters")
   var body = %*{"model": p.model, "messages": toWireMessages(messages), "stream": false}
   if tools.len > 0:
     body["tools"] = tools
     body["tool_choice"] = %"auto"
+  let deadline = getMonoTime() + initDuration(milliseconds = p.timeoutMs)
   let client = newAsyncHttpClient()
   try:
     client.headers = newHttpHeaders({"Content-Type": "application/json"})
@@ -125,10 +128,16 @@ method next*(p: OpenAICompatProvider; messages: seq[Message]; tools: JsonNode): 
     if not inTime:
       raise newException(IOError, "provider timed out after " & $(p.timeoutMs div 1000) & "s")
     let response = fut.read
-    let raw = await response.body
+    let leftMs = max(1, int((deadline - getMonoTime()).inMilliseconds))
+    let bodyFut = response.body
+    let bodyInTime = await bodyFut.withTimeout(leftMs)
+    if not bodyInTime:
+      raise newException(IOError, "provider body timed out after " & $(p.timeoutMs div 1000) & "s")
+    let raw = bodyFut.read
     if response.code.int < 200 or response.code.int >= 300:
-      raise newException(IOError, "provider HTTP " & $response.code.int & ": " &
-        (if raw.len > 500: raw[0 ..< 500] & "..." else: raw))
+      var snippet = if raw.len > 500: raw[0 ..< 500] & "..." else: raw
+      if p.apiKey.len > 0: snippet = snippet.replace(p.apiKey, "[redacted]")
+      raise newException(IOError, "provider HTTP " & $response.code.int & ": " & snippet)
     var payload: JsonNode
     try: payload = parseJson(raw)
     except JsonParsingError:

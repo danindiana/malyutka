@@ -103,7 +103,9 @@ proc htmlToText*(html: string; maxOut = 400_000): HtmlText =
   proc addText(t: string) =
     if t.len == 0: return
     if inPre:
-      o.add t
+      for c in t:
+        if c == '\n' or c == '\t' or (c >= ' ' and c != '\x7f'):
+          o.add c
       return
     var pendingSpace = false
     for c in t:

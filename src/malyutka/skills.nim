@@ -58,14 +58,15 @@ proc realDir(path: string): string =
 
 proc listSkills*(stateDir: string): tuple[skills: seq[SkillInfo], skipped: seq[string]] =
   let root = skillsDir(stateDir)
-  if not dirExists(root): return
+  let rootWhy = realDir(root)
+  if rootWhy == "missing": return
+  if rootWhy.len > 0:
+    result.skipped.add "skills directory (" & rootWhy & ")"
+    return
   var names: seq[string]
   for kind, path in walkDir(root):
     names.add extractFilename(path)
   names.sort()
-  if realDir(root).len > 0:
-    result.skipped.add "skills directory (" & realDir(root) & ")"
-    return
   for n in names:
     if result.skills.len >= MaxSkills: break
     if not validSkillName(n):
@@ -112,6 +113,8 @@ proc saveSkill*(stateDir, name, content: string) =
     if lstat(cstring(d), st) == 0:
       if S_ISLNK(st.st_mode) or not S_ISDIR(st.st_mode):
         raise newException(SkillError, d & " is not a plain directory")
+      if st.st_uid != getuid() or (int(st.st_mode) and 0o022) != 0:
+        raise newException(SkillError, d & " has unsafe ownership or permissions")
     elif mkdir(cstring(d), 0o700) != 0:
       raise newException(SkillError, "cannot create " & d & ": " & $strerror(errno))
   writePrivate(root / name / "SKILL.md", content)

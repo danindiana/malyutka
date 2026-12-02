@@ -2,20 +2,45 @@ use crate::app::{App, Item};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
+/// Neutralises terminal control characters (ESC, C0/C1, DEL) and Unicode BiDi
+/// override/isolate controls so untrusted text cannot spoof UI or modal prompts.
+pub fn sanitize(s: &str, keep_newlines: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c == '\n' && keep_newlines {
+            out.push('\n');
+        } else if c == '\t' {
+            out.push(' ');
+        } else if c.is_control()
+            || matches!(
+                c,
+                '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            )
+        {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 pub fn trunc(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
+    let clean = sanitize(s, false);
+    if clean.chars().count() <= n {
+        clean
     } else {
-        let mut t: String = s.chars().take(n.saturating_sub(3)).collect();
+        let mut t: String = clean.chars().take(n.saturating_sub(3)).collect();
         t.push_str("...");
         t
     }
 }
 
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let clean = sanitize(text, true);
     let width = width.max(8);
     let mut out = vec![];
-    for para in text.split('\n') {
+    for para in clean.split('\n') {
         let mut cur = String::new();
         for word in para.split(' ') {
             let mut word = word.to_string();
@@ -327,5 +352,15 @@ mod tests {
     #[test]
     fn logo_is_five_rows() {
         assert_eq!(logo().len(), 5);
+    }
+    #[test]
+    fn sanitizes_escape_and_bidi_controls() {
+        let evil = "ok\x1b[2K\rspoof\u{202e}txt";
+        let clean = sanitize(evil, false);
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains('\r'));
+        assert!(!clean.contains('\u{202e}'));
+        assert!(clean.contains("ok"));
+        assert!(clean.contains("spoof"));
     }
 }

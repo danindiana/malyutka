@@ -151,11 +151,20 @@ fn draw_approval(f: &mut Frame, app: &App, a: &crate::app::Approval, area: Rect)
         .deadline
         .saturating_duration_since(std::time::Instant::now())
         .as_secs();
+    let why_text = format!(
+        "{} (asked by {})",
+        transcript::sanitize(&a.reason, false),
+        transcript::sanitize(&a.policy, false)
+    );
+    let why_lines = transcript::wrap(
+        &transcript::trunc(&why_text, 240),
+        w.saturating_sub(11) as usize,
+    );
     let args = transcript::wrap(
         &transcript::trunc(&a.args, 300),
         w.saturating_sub(6) as usize,
     );
-    let h = (args.len() as u16 + 9).min(area.height);
+    let h = (args.len() as u16 + why_lines.len() as u16 + 8).min(area.height);
     let r = Rect::new(
         area.x + (area.width - w) / 2,
         area.y + (area.height - h) / 2,
@@ -173,23 +182,23 @@ fn draw_approval(f: &mut Frame, app: &App, a: &crate::app::Approval, area: Rect)
         .style(Style::default().bg(s.menu_bg));
     let inner = block.inner(r);
     f.render_widget(block, r);
-    let mut lines = vec![
-        Line::from(vec![
-            Span::styled(" tool   ", Style::default().fg(s.dim)),
+    let mut lines = vec![Line::from(vec![
+        Span::styled(" tool   ", Style::default().fg(s.dim)),
+        Span::styled(
+            transcript::sanitize(&a.tool, false),
+            Style::default().fg(s.title).add_modifier(Modifier::BOLD),
+        ),
+    ])];
+    for (i, wl) in why_lines.into_iter().enumerate() {
+        lines.push(Line::from(vec![
             Span::styled(
-                a.tool.clone(),
-                Style::default().fg(s.title).add_modifier(Modifier::BOLD),
+                if i == 0 { " why    " } else { "        " },
+                Style::default().fg(s.dim),
             ),
-        ]),
-        Line::from(vec![
-            Span::styled(" why    ", Style::default().fg(s.dim)),
-            Span::styled(
-                format!("{} (asked by {})", a.reason, a.policy),
-                Style::default().fg(s.text),
-            ),
-        ]),
-        Line::styled(" args", Style::default().fg(s.dim)),
-    ];
+            Span::styled(wl, Style::default().fg(s.text)),
+        ]));
+    }
+    lines.push(Line::styled(" args", Style::default().fg(s.dim)));
     for l in args {
         lines.push(Line::styled(format!("   {l}"), Style::default().fg(s.text)));
     }

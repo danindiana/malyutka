@@ -49,17 +49,25 @@ proc v4Reason(b: array[4, uint8]): string =
   else: ""
 
 proc embeddedV4(b: array[16, uint8]): tuple[has: bool, v4: array[4, uint8]] =
-  ## IPv4 carried inside IPv6: ::ffff:a.b.c.d, 64:ff9b::/96 (NAT64), 2002::/16 (6to4).
-  var zeros10 = true
-  for i in 0 .. 9:
-    if b[i] != 0: zeros10 = false
-  if zeros10 and b[10] == 0xff and b[11] == 0xff:
+  ## IPv4 carried inside IPv6: ::ffff:a.b.c.d (mapped), ::ffff:0:a.b.c.d (translated),
+  ## ::a.b.c.d (deprecated IPv4-compatible), 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64), 2002::/16 (6to4).
+  var zeros8 = true
+  for i in 0 .. 7:
+    if b[i] != 0: zeros8 = false
+  if zeros8 and b[8] == 0 and b[9] == 0 and b[10] == 0xff and b[11] == 0xff:
     return (true, [b[12], b[13], b[14], b[15]])
+  if zeros8 and b[8] == 0xff and b[9] == 0xff and b[10] == 0 and b[11] == 0:
+    return (true, [b[12], b[13], b[14], b[15]])
+  if zeros8 and b[8] == 0 and b[9] == 0 and b[10] == 0 and b[11] == 0:
+    if not (b[12] == 0 and b[13] == 0 and b[14] == 0 and b[15] in {0'u8, 1'u8}):
+      return (true, [b[12], b[13], b[14], b[15]])
   if b[0] == 0 and b[1] == 0x64 and b[2] == 0xff and b[3] == 0x9b:
     var zeros = true
     for i in 4 .. 11:
       if b[i] != 0: zeros = false
     if zeros: return (true, [b[12], b[13], b[14], b[15]])
+    if b[4] == 0 and b[5] == 1:
+      return (true, [b[12], b[13], b[14], b[15]])
   if b[0] == 0x20 and b[1] == 0x02:
     return (true, [b[2], b[3], b[4], b[5]])
 
@@ -75,7 +83,15 @@ proc v6Reason(b: array[16, uint8]): string =
   let emb = embeddedV4(b)
   if emb.has:
     let r = v4Reason(emb.v4)
-    return (if r.len > 0: "embedded IPv4: " & r else: "")
+    if r.len > 0: return "embedded IPv4: " & r
+  if b[0] == 0 and b[1] == 0 and b[2] == 0 and b[3] == 0 and b[4] == 0 and b[5] == 0 and
+     b[6] == 0 and b[7] == 0:
+    if b[8] == 0 and b[9] == 0 and b[10] == 0 and b[11] == 0:
+      return "deprecated IPv4-compatible (::/96)"
+    if b[8] == 0xff and b[9] == 0xff and b[10] == 0 and b[11] == 0:
+      return "IPv4-translated (::ffff:0:0:0/96)"
+  if b[0] == 0 and b[1] == 0x64 and b[2] == 0xff and b[3] == 0x9b and b[4] == 0 and b[5] == 1:
+    return "local-use NAT64 (64:ff9b:1::/48)"
   if b[0] == 0xfe and (int(b[1]) and 0xc0) == 0x80: return "link-local (fe80::/10)"
   if b[0] == 0xfe and (int(b[1]) and 0xc0) == 0xc0: return "site-local (fec0::/10)"
   if (int(b[0]) and 0xfe) == 0xfc: return "unique-local (fc00::/7)"
@@ -84,6 +100,8 @@ proc v6Reason(b: array[16, uint8]): string =
     return "discard-only (100::/64)"
   if b[0] == 0x20 and b[1] == 0x01 and b[2] == 0x0d and b[3] == 0xb8: return "documentation (2001:db8::/32)"
   if b[0] == 0x20 and b[1] == 0x01 and b[2] == 0 and b[3] == 0: return "Teredo (2001::/32)"
+  if b[0] == 0x20 and b[1] == 0x01 and b[2] == 0 and (int(b[3]) and 0xf0) in [0x10, 0x20]:
+    return "ORCHID (2001:10::/28, 2001:20::/28)"
   ""
 
 proc ipBlockReason*(ip: IpAddress): string =
@@ -194,18 +212,25 @@ const SecretNames = ["token", "access_token", "id_token", "refresh_token", "api_
 
 proc looksLikeSecretValue(v: string): bool =
   let t = v.strip
-  if t.len >= 24 and t.startsWith("sk-"): return true
-  if t.startsWith("ghp_") or t.startsWith("gho_") or t.startsWith("ghs_") or t.startsWith("github_pat_"): return t.len >= 20
-  if t.len == 20 and t.startsWith("AKIA"): return true
-  if t.startsWith("xoxb-") or t.startsWith("xoxp-") or t.startsWith("xapp-"): return true
+  if t.len >= 24 and (t.startsWith("sk-") or t.startsWith("sk_live_") or t.startsWith("rk_live_") or t.startsWith("pypi-")):
+    return true
+  if t.startsWith("ghp_") or t.startsWith("gho_") or t.startsWith("ghs_") or t.startsWith("ghu_") or
+     t.startsWith("ghr_") or t.startsWith("github_pat_") or t.startsWith("glpat-") or t.startsWith("npm_"):
+    return t.len >= 20
+  if t.len == 20 and (t.startsWith("AKIA") or t.startsWith("ASIA")): return true
+  if t.len == 39 and t.startsWith("AIza"): return true
+  if t.startsWith("xoxb-") or t.startsWith("xoxp-") or t.startsWith("xapp-") or t.startsWith("xoxs-") or t.startsWith("xoxa-"):
+    return true
   if t.startsWith("hf_") and t.len >= 20: return true
-  if "BEGIN PRIVATE KEY" in t or "BEGIN RSA PRIVATE KEY" in t or "BEGIN OPENSSH PRIVATE KEY" in t: return true
+  if "BEGIN PRIVATE KEY" in t or "BEGIN RSA PRIVATE KEY" in t or "BEGIN OPENSSH PRIVATE KEY" in t or
+     "BEGIN EC PRIVATE KEY" in t or "BEGIN DSA PRIVATE KEY" in t or "BEGIN PGP PRIVATE KEY" in t:
+    return true
   false
 
 proc secretInText*(text: string): bool =
   ## Free text (a search query) that contains something shaped like a credential.
   if "PRIVATE KEY" in text: return true
-  for tok in text.split({' ', '\t', '\n', ',', ';', '"', '\'', '=', ':'}):
+  for tok in text.split({' ', '\t', '\n', '\r', ',', ';', '"', '\'', '=', ':', '&', '?', '/'}):
     if tok.len > 0 and looksLikeSecretValue(tok): return true
 
 const MaxQueryLen* = 400
@@ -226,7 +251,10 @@ proc loopbackHost*(host: string): bool =
   if not isIpLiteral(h): return false
   try:
     let ip = parseIpAddress(h)
-    if ip.family == IpAddressFamily.IPv6: return h == "::1"
+    if ip.family == IpAddressFamily.IPv6:
+      for i in 0 .. 14:
+        if ip.address_v6[i] != 0: return false
+      return ip.address_v6[15] == 1
     return ip.address_v4[0] == 127
   except ValueError: return false
 
@@ -239,7 +267,8 @@ proc secretInUrl*(raw: string): string =
   for pair in u.query.split('&'):
     if pair.len == 0: continue
     let eq = pair.find('=')
-    let name = (if eq >= 0: pair[0 ..< eq] else: pair).toLowerAscii
+    let rawName = if eq >= 0: pair[0 ..< eq] else: pair
+    let name = decodeUrl(rawName).toLowerAscii
     let value = (if eq >= 0: decodeUrl(pair[eq + 1 .. ^1]) else: "")
     if value.len > 0:
       if name in SecretNames or name.endsWith("_token") or name.endsWith("-token") or name.endsWith("_secret") or

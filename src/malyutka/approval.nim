@@ -7,10 +7,12 @@
 ## <state>/allowlist.json (0600, O_NOFOLLOW, owned by the operator, strict
 ## schema + CRC; any defect makes the whole file untrusted, never partially).
 
-import std/[algorithm, json, os, posix, sets, strutils, times]
+import std/[algorithm, json, monotimes, os, posix, sets, strutils, times]
 import ./[types, events]
 
-var lO_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+var
+  lO_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+  lO_NONBLOCK {.importc: "O_NONBLOCK", header: "<fcntl.h>".}: cint
 
 type
   ApprovalAnswer* = enum
@@ -62,7 +64,7 @@ proc readAllowlist*(path: string): tuple[keys: HashSet[string], problem: string]
   ## Missing file = empty, no problem. Any defect = empty + a problem string.
   result.keys = initHashSet[string]()
   if path.len == 0: return
-  let fd = posix.open(cstring(path), O_RDONLY or O_CLOEXEC or lO_NOFOLLOW)
+  let fd = posix.open(cstring(path), O_RDONLY or lO_NONBLOCK or O_CLOEXEC or lO_NOFOLLOW)
   if fd < 0:
     if errno != ENOENT: result.problem = "cannot open allowlist: " & $strerror(errno)
     return
@@ -86,6 +88,8 @@ proc readAllowlist*(path: string): tuple[keys: HashSet[string], problem: string]
       if errno == EINTR: continue
       result.problem = "allowlist read failed"; return
     if n == 0: break
+    if content.len + n > MaxAllowlistBytes:
+      result.problem = "allowlist too large"; return
     for i in 0 ..< n: content.add buf[i]
   var j: JsonNode
   try: j = parseJson(content)
@@ -142,10 +146,10 @@ proc readLineTimeout*(fd: cint; timeoutMs: int; line: var string): LineResult =
   ## reader sees exactly the unread bytes). Lines over MaxAnswerLine are
   ## drained to the newline and reported as lrTooLong.
   line.setLen(0)
-  let deadline = epochTime() + timeoutMs.float / 1000.0
+  let deadline = getMonoTime() + initDuration(milliseconds = timeoutMs)
   var tooLong = false
   while true:
-    let left = int((deadline - epochTime()) * 1000.0)
+    let left = int((deadline - getMonoTime()).inMilliseconds)
     if left <= 0: return lrTimeout
     var pfd = TPollfd(fd: fd, events: POLLIN, revents: 0)
     let r = poll(addr pfd, 1, cint(left))
@@ -210,10 +214,10 @@ proc stdinApprover*(timeoutSec: int; fd: cint = 0): Approver =
     discard em.emit("approval.request", %*{"action": req.action, "tool": req.tool,
       "args": req.args, "reason": req.reason, "policy": req.policy,
       "timeoutSec": timeoutSec, "expiresAt": expires.format("yyyy-MM-dd'T'HH:mm:sszzz")})
-    let deadline = epochTime() + timeoutSec.float
+    let deadline = getMonoTime() + initDuration(seconds = timeoutSec)
     var line = ""
     while true:
-      let left = int((deadline - epochTime()) * 1000.0)
+      let left = int((deadline - getMonoTime()).inMilliseconds)
       if left <= 0: return ApprovalReply(answer: aaDeny, source: "timeout")
       case readLineTimeout(fd, left, line)
       of lrTimeout: return ApprovalReply(answer: aaDeny, source: "timeout")
@@ -232,8 +236,9 @@ proc ttyApprover*(timeoutSec: int): Approver =
     let fd = posix.open("/dev/tty", O_RDWR or O_CLOEXEC)
     if fd < 0: return ApprovalReply(answer: aaDeny, source: "no-tty")
     defer: discard posix.close(fd)
-    let prompt = "\n[malyutka] " & req.tool & " " & $req.args & "\n  asks approval: " &
-      req.reason & "\n  [o]nce / [s]ession / [a]lways / [d]eny (" & $timeoutSec & "s) > "
+    let prompt = "\n[malyutka] " & sanitizeTerminal(req.tool) & " " & sanitizeTerminal($req.args) &
+      "\n  asks approval: " & sanitizeTerminal(req.reason) &
+      "\n  [o]nce / [s]ession / [a]lways / [d]eny (" & $timeoutSec & "s) > "
     discard posix.write(fd, unsafeAddr prompt[0], prompt.len)
     var line = ""
     case readLineTimeout(fd, timeoutSec * 1000, line)

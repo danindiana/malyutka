@@ -449,6 +449,12 @@ proc main() =
   try: discard personalitySnippet(cfg.personality)
   except ValueError as e: stderr.writeLine("error: " & e.msg); quit(2)
   cfg.stateDir = stateDir()
+  try:
+    # State dir (journal + sessions + web/mcp/memory config) must be disjoint from the workspace
+    # before anything in it is loaded.
+    checkJournalPlacement(cfg.stateDir, cfg.cwd)
+  except JournalError as e:
+    stderr.writeLine("malyutka: journal unavailable, refusing to run: " & e.msg); quit(5)
   if cfg.allowWeb:
     for pr in applyWebConfig(cfg): stderr.writeLine("warning: web access disabled: " & pr)
   if cfg.allowMemory:
@@ -464,8 +470,8 @@ proc main() =
     else: cfg.soul = txt
   if cfg.approvalTimeoutSec < 1:
     stderr.writeLine("error: --approval-timeout must be >= 1"); quit(2)
-  if cfg.unconfinedHost and not cfg.allowShell:
-    stderr.writeLine("warning: --unconfined-host has no effect without --allow-shell")
+  if cfg.unconfinedHost and not (cfg.allowShell or cfg.allowMcp or cfg.allowWeb):
+    stderr.writeLine("warning: --unconfined-host has no effect without --allow-shell, --mcp, or --web")
 
   let task = words.join(" ")
   let shellMode = if not cfg.allowShell: "DISABLED"
@@ -519,6 +525,11 @@ proc main() =
       saveSession(sessDir / (runId & ".json"), runId, messages, m)
     var store: LatchStore = nil
     var registry = toolsFor(cfg)
+    defer:
+      for _, spec in registry:
+        if spec.shutdown != nil:
+          try: discard spec.shutdown()
+          except CatchableError: discard
     if cfg.mandates:
       store = newLatchStore(mandatePath())
       registry["propose_mandate"] = proposeMandateSpec(store, runId)

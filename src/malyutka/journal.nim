@@ -50,7 +50,9 @@
 import std/[json, os, posix, strutils, sysrand, tables, times]
 
 proc c_flock(fd: cint; op: cint): cint {.importc: "flock", header: "<sys/file.h>".}
-var lO_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+var
+  lO_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+  lO_NONBLOCK {.importc: "O_NONBLOCK", header: "<fcntl.h>".}: cint
 const LOCK_SH = 1.cint
 const LOCK_EX = 2.cint
 const LOCK_NB = 4.cint
@@ -156,7 +158,7 @@ proc writerLiveness*(journalPath, writer: string): WriterLiveness =
   ## proves nothing about the process. Lock files are never deleted, so a
   ## missing one means it was removed out from under us.
   let p = lockPath(journalPath, writer)
-  let fd = posix.open(cstring(p), O_RDONLY or O_CLOEXEC or lO_NOFOLLOW)
+  let fd = posix.open(cstring(p), O_RDONLY or lO_NONBLOCK or O_CLOEXEC or lO_NOFOLLOW)
   if fd < 0: return lvUnknown
   defer: discard posix.close(fd)
   var st: Stat
@@ -175,7 +177,7 @@ proc randHex(nbytes: int): string =
 proc openJournal*(path = defaultJournalPath(); writer = ""): Journal =
   let dir = canonicalDir(parentDir(path))
   let canon = dir / extractFilename(path)
-  let fd = posix.open(cstring(canon), O_WRONLY or O_APPEND or O_CREAT or O_CLOEXEC or lO_NOFOLLOW, 0o600)
+  let fd = posix.open(cstring(canon), O_WRONLY or O_APPEND or O_CREAT or lO_NONBLOCK or O_CLOEXEC or lO_NOFOLLOW, 0o600)
   if fd < 0:
     raise newException(JournalError, "cannot open journal " & canon & ": " & $strerror(errno) &
       (if errno == ELOOP: " (journal path is a symlink)" else: ""))
@@ -359,9 +361,16 @@ proc readFd(fd: cint): string =
     for i in 0 ..< n: result.add buf[i]
 
 proc openForRead(path: string): cint =
-  result = posix.open(cstring(path), O_RDONLY or O_CLOEXEC or lO_NOFOLLOW)
-  if result < 0 and errno != ENOENT:
-    raise newException(JournalError, "cannot read journal " & path & ": " & $strerror(errno))
+  result = posix.open(cstring(path), O_RDONLY or lO_NONBLOCK or O_CLOEXEC or lO_NOFOLLOW)
+  if result < 0:
+    if errno != ENOENT:
+      raise newException(JournalError, "cannot read journal " & path & ": " & $strerror(errno))
+    return
+  var st: Stat
+  if fstat(result, st) != 0 or not S_ISREG(st.st_mode) or st.st_uid != getuid():
+    discard posix.close(result)
+    raise newException(JournalError, "refusing journal " & path &
+      ": not a regular file owned by uid " & $getuid())
 
 proc livenessFor(path: string): Liveness =
   result = proc(w: string): WriterLiveness = writerLiveness(path, w)

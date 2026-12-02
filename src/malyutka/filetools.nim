@@ -7,14 +7,23 @@
 import std/[json, os, posix, strutils, algorithm]
 import ./[types, sandbox]
 
+{.passC: "-D_GNU_SOURCE".}
 var
   lO_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
   lO_DIRECTORY {.importc: "O_DIRECTORY", header: "<fcntl.h>".}: cint
+  lO_NONBLOCK {.importc: "O_NONBLOCK", header: "<fcntl.h>".}: cint
+  lAT_SYMLINK_NOFOLLOW {.importc: "AT_SYMLINK_NOFOLLOW", header: "<fcntl.h>".}: cint
 
 proc c_openat(dirfd: cint; path: cstring; flags: cint): cint
   {.importc: "openat", header: "<fcntl.h>", varargs.}
 proc c_mkdirat(dirfd: cint; path: cstring; mode: Mode): cint
   {.importc: "mkdirat", header: "<sys/stat.h>".}
+proc c_fstatat(dirfd: cint; path: cstring; st: ptr Stat; flags: cint): cint
+  {.importc: "fstatat", header: "<sys/stat.h>".}
+proc c_fchmod(fd: cint; mode: Mode): cint
+  {.importc: "fchmod", header: "<sys/stat.h>".}
+proc c_fdopendir(fd: cint): ptr DIR
+  {.importc: "fdopendir", header: "<dirent.h>".}
 proc c_renameat(od: cint; o: cstring; nd: cint; n: cstring): cint
   {.importc: "renameat", header: "<stdio.h>".}
 proc c_unlinkat(dirfd: cint; path: cstring; flags: cint): cint
@@ -25,8 +34,11 @@ const
   MaxWriteBytes* = 1024 * 1024
   MaxSearchHits = 200
   MaxSearchBytes = 32 * 1024
+  MaxSearchDepth = 64
   MaxPatchFile = 1024 * 1024
   MaxTodoItems = 50
+
+var tmpSeq = 0
 
 type
   PathError* = object of CatchableError
@@ -88,7 +100,8 @@ proc readInWorkspace*(ws: WorkspaceHandle; rel: string; cap: int): tuple[data: s
   let comps = splitRel(rel)
   let dfd = parentFd(ws, comps, false)
   defer: discard posix.close(dfd)
-  let fd = c_openat(dfd, cstring(comps[^1]), O_RDONLY or O_CLOEXEC or lO_NOFOLLOW)
+  # O_NONBLOCK prevents opening a FIFO inside the workspace from blocking forever before fstat.
+  let fd = c_openat(dfd, cstring(comps[^1]), O_RDONLY or lO_NONBLOCK or O_CLOEXEC or lO_NOFOLLOW)
   if fd < 0:
     if errno == ELOOP: fail("'" & rel & "' is a symlink (refused)")
     fail("cannot open '" & rel & "': " & $strerror(errno))
@@ -100,22 +113,26 @@ proc readInWorkspace*(ws: WorkspaceHandle; rel: string; cap: int): tuple[data: s
 proc writeInWorkspace*(ws: WorkspaceHandle; rel, content: string) =
   ## Atomic: temp file in the target directory, fsync, renameat over the name.
   ## rename replaces a symlink at the final name instead of following it.
+  ## Preserves the existing regular file's mode bits so patching a 0600 or
+  ## executable file never widens permissions or strips +x.
   if content.len > MaxWriteBytes:
     fail("content is " & $content.len & " bytes; the limit is " & $MaxWriteBytes)
   let comps = splitRel(rel)
   let dfd = parentFd(ws, comps, true)
   defer: discard posix.close(dfd)
   let name = comps[^1]
+  var existingMode = -1
   var probe: Stat
-  # A directory at the target name must not be replaced.
-  let existing = c_openat(dfd, cstring(name), O_RDONLY or O_CLOEXEC or lO_NOFOLLOW or lO_DIRECTORY)
-  if existing >= 0:
-    discard posix.close(existing)
-    fail("'" & rel & "' is a directory")
-  discard probe
-  let tmp = ".malyutka-tmp-" & $getCurrentProcessId()
+  if c_fstatat(dfd, cstring(name), addr probe, lAT_SYMLINK_NOFOLLOW) == 0:
+    if S_ISDIR(probe.st_mode):
+      fail("'" & rel & "' is a directory")
+    if S_ISREG(probe.st_mode):
+      existingMode = int(probe.st_mode) and 0o777
+  inc tmpSeq
+  let tmp = ".malyutka-tmp-" & $getCurrentProcessId() & "-" & $tmpSeq
   discard c_unlinkat(dfd, cstring(tmp), 0)
-  let fd = c_openat(dfd, cstring(tmp), O_WRONLY or O_CREAT or O_EXCL or O_CLOEXEC or lO_NOFOLLOW, 0o644)
+  let initMode = if existingMode >= 0: Mode(existingMode and 0o600) else: Mode(0o644)
+  let fd = c_openat(dfd, cstring(tmp), O_WRONLY or O_CREAT or O_EXCL or O_CLOEXEC or lO_NOFOLLOW, initMode)
   if fd < 0: fail("cannot create temp file: " & $strerror(errno))
   var off = 0
   var werr = ""
@@ -125,6 +142,8 @@ proc writeInWorkspace*(ws: WorkspaceHandle; rel, content: string) =
       if errno == EINTR: continue
       werr = $strerror(errno); break
     off += n
+  if werr.len == 0 and existingMode >= 0:
+    if c_fchmod(fd, Mode(existingMode)) != 0: werr = $strerror(errno)
   if werr.len == 0 and fsync(fd) != 0: werr = $strerror(errno)
   discard posix.close(fd)
   if werr.len > 0:
@@ -134,6 +153,7 @@ proc writeInWorkspace*(ws: WorkspaceHandle; rel, content: string) =
     let e = $strerror(errno)
     discard c_unlinkat(dfd, cstring(tmp), 0)
     fail("rename failed: " & e)
+  discard fsync(dfd)
 
 # ---- helpers ---------------------------------------------------------------
 
@@ -195,6 +215,85 @@ proc readFileTool(): ToolProc =
       ToolResult(ok: true, output: text, exitCode: 0, truncated: more)
     except PathError as e: errResult(e)
 
+proc matchGlob*(name, pattern: string): bool =
+  ## Wildcard match supporting `*` (any sequence) and `?` (any single char).
+  var ni = 0
+  var pi = 0
+  var star = -1
+  var match = 0
+  while ni < name.len:
+    if pi < pattern.len and (pattern[pi] == '?' or pattern[pi] == name[ni]):
+      inc ni
+      inc pi
+    elif pi < pattern.len and pattern[pi] == '*':
+      star = pi
+      match = ni
+      inc pi
+    elif star >= 0:
+      pi = star + 1
+      inc match
+      ni = match
+    else:
+      return false
+  while pi < pattern.len and pattern[pi] == '*': inc pi
+  pi == pattern.len
+
+proc searchDirAt(dfd: cint; prefix, pattern, glob: string; depth: int;
+                 hits: var seq[string]; bytes: var int; truncated: var bool) =
+  ## Walks directories strictly from `dfd` using openat/O_NOFOLLOW/fdopendir so
+  ## intermediate symlinks and workspace swaps can never escape the workspace.
+  if depth > MaxSearchDepth or truncated: return
+  let dupFd = c_openat(dfd, ".", O_RDONLY or O_CLOEXEC or lO_DIRECTORY)
+  if dupFd < 0: return
+  let dp = c_fdopendir(dupFd)
+  if dp == nil:
+    discard posix.close(dupFd)
+    return
+  var names: seq[string]
+  while true:
+    let ent = readdir(dp)
+    if ent == nil: break
+    let name = $cast[cstring](addr ent.d_name[0])
+    if name == "." or name == ".." or name == ".git": continue
+    names.add name
+  discard closedir(dp)
+  names.sort()
+  for name in names:
+    if truncated: return
+    var st: Stat
+    if c_fstatat(dfd, cstring(name), addr st, lAT_SYMLINK_NOFOLLOW) != 0: continue
+    if S_ISLNK(st.st_mode): continue
+    let rel = if prefix.len > 0: prefix & "/" & name else: name
+    if S_ISDIR(st.st_mode):
+      let subFd = c_openat(dfd, cstring(name), O_RDONLY or O_CLOEXEC or lO_NOFOLLOW or lO_DIRECTORY)
+      if subFd >= 0:
+        searchDirAt(subFd, rel, pattern, glob, depth + 1, hits, bytes, truncated)
+        discard posix.close(subFd)
+    elif S_ISREG(st.st_mode):
+      if glob.len > 0 and not matchGlob(name, glob): continue
+      let ffd = c_openat(dfd, cstring(name), O_RDONLY or lO_NONBLOCK or O_CLOEXEC or lO_NOFOLLOW)
+      if ffd < 0: continue
+      var fst: Stat
+      var content = ""
+      try:
+        if fstat(ffd, fst) == 0 and S_ISREG(fst.st_mode):
+          content = readAllFd(ffd, MaxReadBytes).data
+      except PathError:
+        discard
+      finally:
+        discard posix.close(ffd)
+      if content.len == 0 or looksBinary(content): continue
+      var ln = 0
+      for l in content.splitLines:
+        inc ln
+        if pattern in l:
+          let hit = rel & ":" & $ln & ": " & (if l.len > 200: l[0 ..< 200] & "…" else: l)
+          bytes += hit.len
+          hits.add hit
+          if hits.len >= MaxSearchHits or bytes >= MaxSearchBytes:
+            truncated = true
+            return
+
 proc searchFilesTool(): ToolProc =
   result = proc(args: JsonNode; cfg: AgentConfig): ToolResult =
     try:
@@ -204,35 +303,27 @@ proc searchFilesTool(): ToolProc =
       let glob = optStr(args, "glob")
       let ws = openWorkspace(cfg.cwd)
       defer: ws.close()
-      var root = ws.path
+      var startFd = c_openat(ws.fd, ".", O_RDONLY or O_CLOEXEC or lO_DIRECTORY)
+      if startFd < 0: fail("cannot open workspace: " & $strerror(errno))
+      var prefix = ""
       if sub notin ["", "."]:
-        discard splitRel(sub)   # lexical gate; the walk itself never follows symlinks
-        root = ws.path / sub
-        if symlinkExists(root) or not dirExists(root): fail("'" & sub & "' is not a plain directory")
+        let comps = splitRel(sub)
+        prefix = comps.join("/")
+        for c in comps:
+          let next = try: openDirAt(startFd, c, false)
+                     except PathError:
+                       discard posix.close(startFd)
+                       raise
+          discard posix.close(startFd)
+          startFd = next
+      defer: discard posix.close(startFd)
       var hits: seq[string]
       var bytes = 0
-      var files: seq[string]
-      for f in walkDirRec(root, yieldFilter = {pcFile}, followFilter = {pcDir}):
-        files.add f
-      files.sort()
-      for f in files:
-        let rel = relativePath(f, ws.path)
-        if rel.startsWith(".git/") or "/.git/" in rel: continue
-        if glob.len > 0 and not (extractFilename(f).endsWith(glob.replace("*", ""))): continue
-        var content = ""
-        try: content = readInWorkspace(ws, rel, MaxReadBytes).data
-        except PathError: continue
-        if looksBinary(content): continue
-        var ln = 0
-        for l in content.splitLines:
-          inc ln
-          if pattern in l:
-            let hit = rel & ":" & $ln & ": " & (if l.len > 200: l[0 ..< 200] & "…" else: l)
-            bytes += hit.len
-            hits.add hit
-            if hits.len >= MaxSearchHits or bytes >= MaxSearchBytes:
-              return ToolResult(ok: true, truncated: true, exitCode: 0,
-                output: hits.join("\n") & "\n[malyutka: results truncated]")
+      var truncated = false
+      searchDirAt(startFd, prefix, pattern, glob, 0, hits, bytes, truncated)
+      if truncated:
+        return ToolResult(ok: true, truncated: true, exitCode: 0,
+          output: hits.join("\n") & "\n[malyutka: results truncated]")
       ToolResult(ok: true, output: (if hits.len == 0: "no matches" else: hits.join("\n")), exitCode: 0)
     except PathError as e: errResult(e)
 

@@ -1,4 +1,4 @@
-import std/[asyncdispatch, json, strutils, unittest]
+import std/[asyncdispatch, json, os, strutils, unittest]
 import malyutka/[types, provider, core, config, tools, events]
 
 proc cfgWith(allowShell = false): AgentConfig =
@@ -55,6 +55,18 @@ suite "configuration":
     let schemas = wireSchemas(toolsFor(cfgWith(false)))
     for s in schemas: check s["function"]["name"].getStr != "shell"
     check wireSchemas(toolsFor(cfgWith(true))).len == 2
+
+  test "loadConfig rejects non-object JSON and out-of-range numeric bounds":
+    let dir = getTempDir() / ("malyutka-cfg-" & $getCurrentProcessId())
+    createDir(dir)
+    defer: removeDir(dir)
+    for (name, body) in [("arr.json", "[1,2,3]"), ("steps.json", """{"maxSteps":0}"""),
+                         ("tout.json", """{"shellTimeoutSec":-5}"""), ("rep.json", """{"repeatLimit":-1}""")]:
+      writeFile(dir / name, body)
+      expect ValueError: discard loadConfig(dir / name, baseConfig())
+    writeFile(dir / "ok.json", """{"maxSteps":8,"shellTimeoutSec":15,"repeatLimit":0}""")
+    let c = loadConfig(dir / "ok.json", baseConfig())
+    check c.maxSteps == 8 and c.shellTimeoutSec == 15 and c.repeatLimit == 0
 
 # Deterministic xorshift64* PRNG for the fuzzer. Not std/random: its
 # compile-time initialization cannot be evaluated by the Nim 2.2.4 wasm checker

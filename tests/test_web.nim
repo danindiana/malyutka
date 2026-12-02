@@ -50,14 +50,20 @@ suite "address classification":
   test "IPv4 carried inside IPv6 is judged by the embedded address":
     check blocked("::ffff:127.0.0.1") and blocked("::ffff:10.1.2.3") and blocked("::ffff:169.254.169.254")
     check not blocked("::ffff:8.8.8.8")
+    check blocked("::127.0.0.1") and blocked("::169.254.169.254") and blocked("::8.8.8.8")
+    check blocked("::ffff:0:127.0.0.1") and blocked("::ffff:0:169.254.169.254")
     check blocked("64:ff9b::7f00:1") and blocked("64:ff9b::a9fe:a9fe")           # NAT64 of 127.0.0.1 / 169.254.169.254
     check not blocked("64:ff9b::808:808")                                       # NAT64 of 8.8.8.8
+    check blocked("64:ff9b:1::a9fe:a9fe") and blocked("64:ff9b:1::808:808")     # local-use NAT64
     check blocked("2002:7f00:1::1") and blocked("2002:a9fe:a9fe::1")             # 6to4 of 127.0.0.1 / metadata
     check not blocked("2002:808:808::1")
+    check blocked("2001:10::1") and blocked("2001:20::1")                       # ORCHID
+    check loopbackHost("0:0:0:0:0:0:0:1") and loopbackHost("::1")
 
   test "the metadata floor covers the cloud metadata addresses in every spelling":
     for ip in ["169.254.169.254", "169.254.170.2", "169.254.0.1", "100.100.100.200", "fd00:ec2::254", "fe80::1",
-               "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::1"]:
+               "::ffff:169.254.169.254", "::169.254.169.254", "::ffff:0:169.254.169.254",
+               "64:ff9b::a9fe:a9fe", "64:ff9b:1::a9fe:a9fe", "2002:a9fe:a9fe::1"]:
       check metadataFloor(parseIpAddress(ip))
     for ip in ["8.8.8.8", "10.0.0.1", "127.0.0.1", "100.64.0.1", "fd00::1", "2606:4700::1"]:
       check not metadataFloor(parseIpAddress(ip))
@@ -84,13 +90,15 @@ suite "literal checks (no DNS) and the allowPrivate opt-in":
 
 suite "secrets in URLs and the domain denylist":
   test "secret-looking parameters (with values) and known secret formats are flagged":
-    for u in ["https://x.com/?token=abc", "https://x.com/?access_token=abcdef", "https://x.com/?API_KEY=1234", "https://x.com/?apikey=1",
+    for u in ["https://x.com/?token=abc", "https://x.com/?%74oken=abc", "https://x.com/?access_token=abcdef", "https://x.com/?API_KEY=1234", "https://x.com/?apikey=1",
               "https://x.com/?password=hunter2", "https://x.com/?X-Amz-Signature=deadbeef", "https://x.com/?client_secret=zzz",
               "https://x.com/?github_token=ghp_aaaaaaaaaaaaaaaaaaaa", "https://x.com/?a=b&refresh_token=1", "https://x.com/?my_key=zzz",
               "https://x.com/?q=sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "https://x.com/?q=ghp_0123456789abcdefghij", "https://x.com/?q=AKIAABCDEFGHIJKLMNOP",
               "https://x.com/?q=xoxb-1234-5678", "https://x.com/sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaa/x", "https://x.com/?q=hf_abcdefghijklmnopqrstu",
-              "https://x.com/?q=%73k-aaaaaaaaaaaaaaaaaaaaaaaaaaaa"]:
+              "https://x.com/?q=%73k-aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "https://x.com/?q=glpat-0123456789abcdefghij",
+              "https://x.com/?q=AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz0123456"]:
       check secretInUrl(u).len > 0
+    check secretInText("lookup https://x.com/?a=sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaa&b=1")
     for u in ["https://x.com/?q=nim+language", "https://x.com/?token=", "https://x.com/?page=2&sort=asc", "https://x.com/tokens/list",
               "https://x.com/?keyword=nim", "https://x.com/?q=sk-short"]:
       check secretInUrl(u) == ""
@@ -532,6 +540,8 @@ suite "HTML to text":
   test "whitespace collapses; <pre> is preserved; tables and quotes get structure":
     check htmlToText("<p>a   b\n\n\tc</p>").text == "a b c"
     check "```\n  indented\n    more\n```" in htmlToText("<pre>  indented\n    more</pre>").text
+    check '\e' notin htmlToText("<pre>ok\e[31mred\x07\n\tkeep</pre>").text
+    check "\tkeep" in htmlToText("<pre>ok\e[31mred\x07\n\tkeep</pre>").text
     check htmlToText("<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>").text == "A | B\n1 | 2"
     check htmlToText("<blockquote>quoted</blockquote>").text == "> quoted"
     check htmlToText("a<br>b<br/>c").text == "a\nb\nc"

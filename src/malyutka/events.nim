@@ -65,8 +65,35 @@ proc banner*(theme: Theme; provider, model, shellMode: string) =
   ]
   for line in lines: stderr.writeLine(themed(theme, line))
 
+proc sanitizeTerminal*(s: string): string =
+  ## Neutralises control characters and terminal escape sequences (C0, DEL, UTF-8 C1
+  ## including CSI U+009B, and Unicode BiDi override/isolate controls) so untrusted
+  ## model text cannot spoof approval prompts or console output.
+  result = newStringOfCap(s.len)
+  var i = 0
+  while i < s.len:
+    let b = ord(s[i])
+    if b < 0x20 or b == 0x7F:
+      result.add "\\x" & toHex(b, 2).toLowerAscii
+      inc i
+    elif b == 0xC2 and i + 1 < s.len and ord(s[i + 1]) in 0x80 .. 0x9F:
+      result.add "\\u00" & toHex(ord(s[i + 1]), 2).toLowerAscii
+      i += 2
+    elif b == 0xE2 and i + 2 < s.len and (
+        (ord(s[i + 1]) == 0x80 and ord(s[i + 2]) in {0x8E, 0x8F, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE}) or
+        (ord(s[i + 1]) == 0x81 and ord(s[i + 2]) in 0xA6 .. 0xA9)):
+      let cp = ((b and 0x0F) shl 12) or ((ord(s[i + 1]) and 0x3F) shl 6) or (ord(s[i + 2]) and 0x3F)
+      result.add "\\u" & toHex(cp, 4).toLowerAscii
+      i += 3
+    else:
+      result.add s[i]
+      inc i
+
 proc short(s: string; n = 100): string =
-  if s.len <= n: s else: s[0 ..< n] & "..."
+  if s.len <= n: return s
+  var cut = n
+  while cut > 0 and (ord(s[cut]) and 0xC0) == 0x80: dec cut
+  s[0 ..< cut] & "..."
 
 proc consoleSink*(theme: Theme): EventSink =
   result = proc(kind: string; payload: JsonNode) =
@@ -121,4 +148,4 @@ proc consoleSink*(theme: Theme): EventSink =
       tag = "HALT"; detail = payload{"reason"}.getStr
     else:
       tag = "EVT "; detail = kind & " " & short($payload)
-    stderr.writeLine(themed(theme, "  " & seqPart & " " & tag & "  " & detail))
+    stderr.writeLine(themed(theme, "  " & seqPart & " " & tag & "  " & sanitizeTerminal(detail)))

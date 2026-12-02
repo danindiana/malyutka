@@ -46,15 +46,25 @@ pub fn parse_tags(body: &str) -> Result<Vec<Model>, String> {
     Ok(out)
 }
 
+const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+
 fn host_port(base: &str) -> Result<(String, u16), String> {
     let rest = base
         .strip_prefix("http://")
         .ok_or("only http:// base URLs are supported")?;
     let hp = rest.split('/').next().unwrap_or("");
-    match hp.rsplit_once(':') {
-        Some((h, p)) => Ok((h.to_string(), p.parse().map_err(|_| "bad port")?)),
-        None => Ok((hp.to_string(), 80)),
+    let (host, port) = match hp.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse().map_err(|_| "bad port")?),
+        None => (hp, 80),
+    };
+    if host.is_empty()
+        || host
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'@' | b'\\' | b'/'))
+    {
+        return Err("invalid host".into());
     }
+    Ok((host.to_string(), port))
 }
 
 /// `num_ctx` from the `parameters` text of an `/api/show` response, if the model sets one.
@@ -70,6 +80,11 @@ pub fn parse_num_ctx(body: &str) -> Option<u64> {
     None
 }
 
+fn is_http_200(head: &str) -> bool {
+    let line = head.lines().next().unwrap_or("");
+    line.starts_with("HTTP/1.0 200") || line.starts_with("HTTP/1.1 200")
+}
+
 fn http(base: &str, req: &str) -> Result<String, String> {
     let (host, port) = host_port(base)?;
     let addr = (host.as_str(), port)
@@ -80,13 +95,16 @@ fn http(base: &str, req: &str) -> Result<String, String> {
     let mut s =
         TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
     s.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    s.set_write_timeout(Some(Duration::from_secs(2))).ok();
     s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
     let mut raw = String::new();
-    s.read_to_string(&mut raw).map_err(|e| e.to_string())?;
+    s.take(MAX_RESPONSE_BYTES)
+        .read_to_string(&mut raw)
+        .map_err(|e| e.to_string())?;
     let (head, body) = raw
         .split_once("\r\n\r\n")
         .ok_or("malformed HTTP response")?;
-    if !head.contains(" 200") {
+    if !is_http_200(head) {
         return Err(head.lines().next().unwrap_or("").to_string());
     }
     Ok(body.to_string())
@@ -113,17 +131,20 @@ pub fn list_models(base: &str) -> Result<Vec<Model>, String> {
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
         .map_err(|e| format!("cannot reach Ollama at {base}: {e}"))?;
     s.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    s.set_write_timeout(Some(Duration::from_secs(2))).ok();
     write!(
         s,
         "GET /api/tags HTTP/1.0\r\nHost: {host}\r\nAccept: application/json\r\n\r\n"
     )
     .map_err(|e| e.to_string())?;
     let mut raw = String::new();
-    s.read_to_string(&mut raw).map_err(|e| e.to_string())?;
+    s.take(MAX_RESPONSE_BYTES)
+        .read_to_string(&mut raw)
+        .map_err(|e| e.to_string())?;
     let (head, body) = raw
         .split_once("\r\n\r\n")
         .ok_or("malformed HTTP response")?;
-    if !head.starts_with("HTTP/1.0 200") && !head.starts_with("HTTP/1.1 200") {
+    if !is_http_200(head) {
         return Err(format!(
             "Ollama replied: {}",
             head.lines().next().unwrap_or("")
@@ -174,5 +195,12 @@ mod tests {
             ("127.0.0.1".into(), 11434)
         );
         assert!(host_port("https://x").is_err());
+        assert!(host_port("http://").is_err());
+        assert!(host_port("http://127.0.0.1\r\nX-Injected: 1:11434").is_err());
+        assert!(host_port("http://user@127.0.0.1:11434").is_err());
+        assert!(is_http_200("HTTP/1.1 200 OK\r\nContent-Length: 5"));
+        assert!(!is_http_200(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 200"
+        ));
     }
 }

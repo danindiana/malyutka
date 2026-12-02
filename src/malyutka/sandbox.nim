@@ -8,6 +8,7 @@ import std/[monotimes, os, posix, strtabs, strutils, times]
 proc exitnow(code: cint) {.importc: "_exit", header: "<unistd.h>", noreturn.}
 proc c_syscall(n: clong): clong {.importc: "syscall", header: "<unistd.h>", varargs.}
 proc c_prctl(option: cint): cint {.importc: "prctl", header: "<sys/prctl.h>", varargs.}
+proc c_mkdtemp(tmpl: cstring): cstring {.importc: "mkdtemp", header: "<stdlib.h>".}
 const
   SYS_close_range = 436    # same number on x86_64 and aarch64 (Linux >= 5.9)
   PR_SET_PDEATHSIG = 1.cint
@@ -155,6 +156,8 @@ proc spawnClean(argv: seq[string]; env: StringTableRef; workingDir: string;
   let exe = argv[0].cstring
   let pid = fork()
   if pid < 0:
+    discard posix.close(pipeFds[0])
+    discard posix.close(pipeFds[1])
     deallocCStringArray(cargv); deallocCStringArray(cenv)
     raiseOSError(osLastError(), "fork")
   if pid == 0:
@@ -296,9 +299,11 @@ proc probeBwrap*(): tuple[ok: bool, detail: string] =
   ## AppArmor, so `which bwrap` is not enough.
   let exe = bwrapPath()
   if exe.len == 0: return (false, "bwrap not found in PATH (apt install bubblewrap)")
-  let probeWs = getTempDir() / "malyutka-probe-" & $getCurrentProcessId()
+  var tmpl = getTempDir() / "malyutka-probe-XXXXXX"
+  if c_mkdtemp(cstring(tmpl)) == nil:
+    return (false, "bwrap probe failed: cannot create temp dir: " & $strerror(errno))
+  let probeWs = tmpl
   try:
-    createDir(probeWs)
     defer: removeDir(probeWs)
     let h = openWorkspace(probeWs)
     defer: h.close()

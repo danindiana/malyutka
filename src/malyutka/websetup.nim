@@ -2,7 +2,7 @@
 ## enabled and write the matching <state>/web.json, so web_search works with no account and no key.
 ## The pure parts (settings text, web.json text) are testable; the docker part is a thin wrapper.
 
-import std/[httpclient, json, os, osproc, strutils, streams, times]
+import std/[httpclient, json, monotimes, os, osproc, strutils, streams, times]
 import ./memory
 
 const
@@ -45,6 +45,9 @@ proc ready(url: string): bool =
 
 proc webSetup*(stateDir: string; port: int; trustAllow: bool): int =
   ## Returns the process exit code. Never overwrites an existing web.json.
+  if port notin 1 .. 65535:
+    stderr.writeLine "web-setup: port must be 1-65535"
+    return 2
   if findExe("docker").len == 0:
     stderr.writeLine "web-setup needs docker. Without it, run your own SearXNG with `json` in search.formats and point"
     stderr.writeLine "search.searxng.url in " & (stateDir / "web.json") & " at it (see spec/SPEC-011-web-access.md)."
@@ -66,9 +69,9 @@ proc webSetup*(stateDir: string; port: int; trustAllow: bool): int =
     return 1
   let url = defaultSearxUrl(port)
   echo "started ", ContainerName, " (", Image, ") on ", url, "; waiting for it to answer..."
-  let deadline = epochTime() + 90
+  let deadline = getMonoTime() + initDuration(seconds = 90)
   var up = false
-  while epochTime() < deadline:
+  while getMonoTime() < deadline:
     if ready(url):
       up = true
       break

@@ -8,12 +8,13 @@
 ##   * header block, body, redirect count and total time are all bounded
 ## Compiled only into malyutka_web (and test_web): it needs -d:ssl.
 
-import std/[net, nativesockets, strutils, times, uri]
+import std/[monotimes, net, nativesockets, strutils, times, uri]
 import ./urlsafety
 
 const
   MaxHeaderBytes = 64 * 1024
   MaxHeaders = 100
+  MaxInfoResponses = 5
   DefaultMaxBody* = 2 * 1024 * 1024
   MaxRedirects = 5
   UserAgent* = "malyutka-web/0.9 (+https://github.com/danindiana/malyutka)"
@@ -105,9 +106,9 @@ proc acceptable*(mt: string; accept: seq[string]): bool =
 # ---- socket helpers ------------------------------------------------------------------
 
 type Deadline = object
-  at: float
+  at: MonoTime
 
-proc msLeft(d: Deadline): int = int((d.at - epochTime()) * 1000.0)
+proc msLeft(d: Deadline): int = int((d.at - getMonoTime()).inMilliseconds)
 
 proc recvSome(s: Socket; d: Deadline; buf: var string; maxRead: int): int =
   ## Reads at least 1 byte (or returns 0 at EOF); raises TimeoutError at the deadline.
@@ -119,8 +120,10 @@ proc recvSome(s: Socket; d: Deadline; buf: var string; maxRead: int): int =
   n
 
 proc readHeaderBlock(s: Socket; d: Deadline; leftover: var string): string =
-  ## Everything up to the blank line; bytes already read past it stay in `leftover`.
-  var buf = ""
+  ## Everything up to the blank line; starts from any unread bytes in `leftover`
+  ## (e.g. after a 1xx informational response) and keeps trailing bytes in `leftover`.
+  var buf = leftover
+  leftover = ""
   while true:
     let idx = buf.find("\r\n\r\n")
     if idx >= 0:
@@ -148,9 +151,12 @@ proc readBody(s: Socket; d: Deadline; lead: string; contentLength: int; chunked:
       if semi >= 0: sizeStr = sizeStr[0 ..< semi]
       sizeStr = sizeStr.strip
       if sizeStr.len == 0 or sizeStr.len > 8: raise newException(IOError, "bad chunk size")
+      for c in sizeStr:
+        if c notin {'0'..'9', 'a'..'f', 'A'..'F'}: raise newException(IOError, "bad chunk size")
       var size = 0
       try: size = parseHexInt(sizeStr)
       except ValueError: raise newException(IOError, "bad chunk size")
+      if size < 0: raise newException(IOError, "bad chunk size")
       buf = buf[nl + 2 .. ^1]
       if size == 0: done = true; break
       var need = size
@@ -164,6 +170,7 @@ proc readBody(s: Socket; d: Deadline; lead: string; contentLength: int; chunked:
         need -= take
       while buf.len < 2:
         if recvSome(s, d, buf, 2) == 0: raise newException(IOError, "truncated chunk terminator")
+      if buf[0] != '\r' or buf[1] != '\n': raise newException(IOError, "malformed chunk terminator")
       buf = buf[2 .. ^1]
       if full(): truncated = true; break
   else:
@@ -240,8 +247,12 @@ proc doHop(w: WebUrl; opts: FetchOpts; d: Deadline; ips: seq[IpAddress]; maxBody
     s.send(req)
     var leftover = ""
     var head = readHeaderBlock(s, d, leftover)
-    # skip informational responses
+    # skip informational responses (bounded, preserving any bytes already read into leftover)
+    var infoCount = 0
     while head.startsWith("HTTP/1.") and head.len > 9 and head[9] == '1':
+      inc infoCount
+      if infoCount > MaxInfoResponses:
+        raise newException(IOError, "too many informational responses")
       head = readHeaderBlock(s, d, leftover)
     let lines = head.split("\r\n")
     let sl = lines[0]
@@ -267,7 +278,10 @@ proc doHop(w: WebUrl; opts: FetchOpts; d: Deadline; ips: seq[IpAddress]; maxBody
       try: clen = parseInt(lens[0])
       except ValueError: raise newException(IOError, "malformed Content-Length")
       if clen < 0: raise newException(IOError, "malformed Content-Length")
-    let chunked = "chunked" in result.header("transfer-encoding").toLowerAscii
+    var chunked = false
+    for (k, v) in result.headers:
+      if k == "transfer-encoding" and "chunked" in v.toLowerAscii:
+        chunked = true
     if chunked and clen >= 0: clen = -1        # RFC 7230: chunked wins
     let noBody = opts.meth == "HEAD" or result.status in [204, 304] or result.status < 200
     if not noBody:
@@ -283,7 +297,7 @@ proc fetch*(url: string; optsIn: FetchOpts): FetchResult =
   if opts.maxBody <= 0: opts.maxBody = DefaultMaxBody
   if opts.meth.len == 0: opts.meth = "GET"
   let resolver: Resolver = if opts.resolver == nil: systemResolver else: opts.resolver
-  let d = Deadline(at: epochTime() + opts.timeoutSec.float)
+  let d = Deadline(at: getMonoTime() + initDuration(seconds = opts.timeoutSec))
   var cur = url
   var r = FetchResult()
   var wasHttps = false
@@ -301,6 +315,7 @@ proc fetch*(url: string; optsIn: FetchOpts): FetchResult =
     if r.redirects > 0:
       hopOpts.headers = @[]          # nothing the caller attached (credentials!) follows a redirect
       hopOpts.body = ""
+      if hopOpts.meth == "POST": hopOpts.meth = "GET"
     try:
       hop = doHop(w, hopOpts, d, ips, opts.maxBody)
     except TimeoutError:

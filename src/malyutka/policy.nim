@@ -52,7 +52,8 @@ proc compact(c: string): string = c.toLowerAscii.splitWhitespace.join(" ")
 proc pipesToShell(c: string): bool =
   for fetch in ["curl ", "wget "]:
     if fetch in c:
-      for sink in ["| sh", "|sh", "| bash", "|bash", "| sudo", "|sudo", "| zsh"]:
+      for sink in ["| sh", "|sh", "| bash", "|bash", "| sudo", "|sudo", "| zsh", "|zsh",
+                   "| dash", "|dash", "| /bin/sh", "| /bin/bash", "| python", "|python", "| perl", "|perl"]:
         if sink in c: return true
 
 proc dangerousShell(c: string): string =
@@ -63,7 +64,11 @@ proc dangerousShell(c: string): string =
   if "drop table" in c or "drop database" in c: return "destructive SQL"
   for t in ["> /etc/", ">> /etc/", "tee /etc/", "tee -a /etc/"]:
     if t in c: return "writes under /etc"
-  let words = c.split(' ')
+  var sep = newStringOfCap(c.len)
+  for ch in c:
+    if ch in {';', '|', '&', '(', ')'}: sep.add ' '
+    else: sep.add ch
+  let words = sep.splitWhitespace
   for i, w in words:
     if w == "rm":
       var recursive = false
@@ -77,10 +82,13 @@ proc dangerousShell(c: string): string =
 proc sensitivePath(p: string): string =
   let path = p.strip.toLowerAscii.replace("\\", "/")
   let base = path.rsplit('/', 1)[^1]
-  if path.startsWith(".git/") or "/.git/" in path: return "writes inside .git/"
-  if path.startsWith(".ssh/") or "/.ssh/" in path: return "writes to .ssh"
+  if path == ".git" or path.startsWith(".git/") or "/.git/" in path or path.endsWith("/.git"):
+    return "writes inside .git/"
+  if path == ".ssh" or path.startsWith(".ssh/") or "/.ssh/" in path: return "writes to .ssh"
   if base == ".env" or base.startsWith(".env."): return "writes a .env file"
-  if base in ["authorized_keys", "id_rsa", "id_ed25519"]: return "writes key material"
+  if base in ["authorized_keys", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+              ".npmrc", ".netrc", ".pypirc", ".gitconfig", ".gitmodules"]:
+    return "writes key or credential config"
 
 let dangerousLayer* = PolicyLayer(id: "approval.dangerous",
   check: proc(call: ToolCall; cap: Capability; effect: EffectClass;
