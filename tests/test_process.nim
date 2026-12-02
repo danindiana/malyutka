@@ -331,10 +331,13 @@ else:
       check "Cannot fork" in r.output or "Resource temporarily unavailable" in r.output
 
     test "MemoryMax kills a memory hog, and the same command succeeds without a limit":
-      let d = ws("mem"); let cmd = %*{"command": "python3 -c \"x=bytearray(700*1024*1024); print('alloc ok')\"; echo exit=$?"}
+      let d = ws("mem"); let cmd = %*{"command": "python3 -c \"print('allocating', flush=True); x=bytearray(700*1024*1024); print('alloc ok')\"; echo exit=$?"}
       let limited = shellCfg(d, 150, 0)
       let r1 = toolsFor(limited)["shell"].run(cmd, limited)
-      check "alloc ok" notin r1.output and "exit=137" in r1.output
+      check "allocating" in r1.output and "alloc ok" notin r1.output
+      check not r1.timedOut
+      # systemd's OOMPolicy=stop may terminate the scope before the shell reports SIGKILL.
+      check "exit=137" in r1.output or r1.exitCode in [137, 143]
       var free = shellCfg(d, 0, 0); free.scopeActive = false
       let r2 = toolsFor(free)["shell"].run(cmd, free)
-      check "alloc ok" in r2.output
+      check r2.ok and "alloc ok" in r2.output
