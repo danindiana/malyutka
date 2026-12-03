@@ -1,0 +1,9 @@
+{
+  "model": "qwen3.5:0.8b",
+  "checkpoint": "REPLACE with exact model digest/revision",
+  "quantization": "REPLACE with exact quantization",
+  "backend": "REPLACE with server version",
+  "chat_template": "REPLACE with template revision/hash",
+  "inference_parameters": {"temperature": "REPLACE", "thinking": "REPLACE", "max_output_tokens": "REPLACE", "seed": "REPLACE or unavailable"},
+  "local_no_forwarding": false
+}
