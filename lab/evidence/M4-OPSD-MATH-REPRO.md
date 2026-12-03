@@ -40,9 +40,36 @@
 | `Base` → `OPSD` | `-0.0417` (`-4.2pp`) | `1.0000` | `[-0.1667, +0.0833]` | **Null (no gain at reduced 48-step / 512-tok budget)** |
 | `SFT` → `OPSD` | `+0.0417` (`+4.2pp`) | `1.0000` | `[-0.2083, +0.2917]` | Null (tighter stability than SFT) |
 
-## 4. Honest Scientific Diagnosis & Next Step
+## 4. Scaled-Budget Follow-Up Run (Fixing the 512-Token Truncation Bottleneck)
 
-1. **What succeeded:** The dual-GPU exact full-vocab OPSD pipeline (`torch_opsd_forward_kl_loss` + pointwise clipping + physically separate frozen teacher + SHA-256 drift guard + disjoint train/val/test evaluation) executed end-to-end with zero OOMs (`6.30 / 3.70 GiB`), clean forward KL convergence (`0.0562 → 0.0226`), and zero teacher leakage.
-2. **Negative / null held-out result (retained):** At this reduced budget (24 train problems, 48 LoRA steps, `enable_thinking=False`, `max_new_tokens=512`), **neither SFT (`5/24`) nor OPSD (`6/24`) outperformed Base (`7/24`) on held-out MATH-500 Levels 3–5**.
-3. **Behavioral contrast observed:** Off-policy SFT sharply compressed generation length (`429 → 135` tokens, mimicking terse ground-truth MATH-500 solutions) and dropped `-8.3pp` (`CI [-33.3pp, +12.5pp]`), whereas on-policy OPSD preserved the student's native step-by-step derivation length (`446` tokens) with narrower variance (`CI [-16.7pp, +8.3pp]`).
-4. **Primary bottleneck identified:** **`14/24` Base outputs and `16/24` OPSD outputs truncated at the `512`-token eval ceiling** before emitting `\boxed{...}` on MATH-500 Levels 3–5. Any serious M4 reproduction attempt requires (a) larger generation/eval budgets (`≥ 1024–2048` tokens, with `enable_thinking=True` tested separately), (b) larger training sets (`≥ 200–500` problems / batched rollouts via vLLM or batched `generate()`), and (c) full-parameter vs. LoRA ablation before claiming reproduction of Zhao et al. Table 2.
+**Artifacts:** `$HOME/mala-runs/m4-opsd-scaled-qwen3-1.7b-20261202-222742/m4_opsd_report.json`  
+**Config:** `n_train = 64` (2 epochs = `128` batched trajectories, batch size `8`, `16` optimizer steps, `lr = 5e-5`), `n_val = 16`, `n_test = 48` (strictly disjoint MATH-500 Levels 3–5), `gen_max_tokens = 1024`, `eval_max_tokens = 1536`, `clip_tau = 1.0`, `enable_thinking = False`.  
+**Frozen Teacher Verified:** `teacher_digest_before == teacher_digest_after == 4cc86454956622762c552ce9028d39683818ccf457a4168feddc4f94e5fa66a7` (`true`).
+
+### Scaled-Budget Training Logs
+
+| Arm | Trajectories (Opt. Steps) | Eligible Loss Tokens | Forward Tokens (S / T) | Approx. FLOPs | Wall (s) | Peak VRAM (S / T) | Loss / KL |
+|---|---:|---:|---:|---:|---:|---|---|
+| **D (SFT)** | 128 (16) | 29,802 | 44,974 / 0 | `4.69 × 10¹⁴` | 12.09 | `8.54 GiB` / — | CE `3.4349 → 1.0607` (mean `1.1924`) |
+| **E (OPSD)** | 128 (16) | 84,635 (on-policy gen) | 99,807 / 132,597 | `1.80 × 10¹⁵` | 550.65 | `12.62 GiB` / `3.99 GiB` | Mean unclipped KL `0.0491` (`742` clipped vocab entries) |
+
+### Scaled-Budget Teacher-Free Evaluation (`max_new_tokens = 1536`, Greedy)
+
+| Arm | Val Pass (16) | Val Truncated | Held-Out Test Pass (48) | Held-Out Truncated | Held-Out Mean Gen Tokens | Held-Out Wall (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| **A (Base)** | 8/16 (`50.0%`) | 4/16 | 27/48 (`56.25%`) | 10/48 | 762.3 | 145.80 |
+| **D (SFT)** | 3/16 (`18.75%`) | 6/16 | 10/48 (`20.83%`) | 24/48 | 893.3 | 289.28 |
+| **E (OPSD)** | **9/16 (`56.25%`)** | 5/16 | **28/48 (`58.33%`)** | **6/48** | 787.2 | 282.84 |
+
+### Scaled-Budget Paired Task-Clustered Contrasts on Held-Out Test (48 Problems)
+
+| Contrast | Mean Diff | 2-Sided `p` | 95% Cluster Bootstrap CI | Verdict |
+|---|---:|---:|---|---|
+| `Base` → `SFT` | `-0.3542` (`-35.4pp`) | **`0.0002`** | `[-0.5000, -0.2083]` | **Severe off-policy SFT distribution collapse** |
+| `SFT` → `OPSD` | **`+0.3750` (`+37.5pp`)** | **`0.0006`** | `[+0.2083, +0.5417]` | **OPSD strongly outperforms off-policy SFT at matched budget** |
+| `Base` → `OPSD` | `+0.0208` (`+2.1pp`) | `1.0000` | `[-0.1042, +0.1458]` | Positive direction (`28/48` vs `27/48`, truncations `10 → 6`), **not statistically significant at 16 steps / `n=48`** |
+
+## 5. Honest Scientific Diagnosis & Next Step
+
+1. **Core qualitative OPSD mechanism reproduced locally:** Raising the evaluation ceiling from `512` → `1536` tokens immediately eliminated the truncation artifact (`Base` jumped from `29.2% → 56.25%`). At matched `128`-trajectory / `16`-step LoRA budget on MATH-500 Levels 3–5, **off-policy SFT collapsed by `-35.4pp` (`p = 0.0002`)** whereas **on-policy OPSD (`clip_tau=1.0`, physically frozen teacher) preserved and slightly improved accuracy (`58.33%`, `+37.5pp` over SFT, `p = 0.0006`) while cutting truncations by 40% (`10/48 → 6/48`)**.
+2. **Epistemic discipline retained:** Neither run replicates Zhao et al.'s full-budget Table 2 (`+6.3pp` over Base on AIME24/AIME25/HMMT25 at 16k tokens with full-parameter training); the `+2.1pp` gain over Base here (`28/48` vs `27/48`) is well within sampling noise (`p = 1.0`). Larger training step counts and full-parameter / `enable_thinking=True` ablations remain required to test significant gains over Base.

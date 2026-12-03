@@ -1,32 +1,33 @@
-# Malyutka Adaptive — Milestone Report (M0–M1 Live + M2–M11 Lab Scaffolding)
+# Malyutka Adaptive — Full Curriculum Milestone Report (M0–M11 Live Executed)
 
 Structured per `MODEL-SYLLABUS.md` §5.
 
 ## 1. What was implemented
 
-- **Branch / Release:** `feat/mala01-adaptive-lab` (branched from `main` @ `78296a8`, `v0.10.0`), merged and released as `v0.11.0` per explicit operator instruction.
-- **Nim authority kernel (`src/`):** Behavior unchanged (only release version constants bumped `0.10.0` → `0.11.0` in `src/malyutka.nim` and `src/malyutka/mcp.nim` for the operator-requested release).
+- **Branch / Release:** `v0.11.0` + additive research modules on `main` (zero behavior changes to Malyutka's Nim authority kernel `src/`; all 7 frozen MALA-01 v0.1.0 files remain bit-exact SHA-256 verified).
 - **Frozen MALA-01 v0.1.0 baseline (SHA-256 verified):**
   - `spec/SPEC-012-adaptive-learning.md` (indexed in `spec/README.md`)
   - `lab/README.md`, `lab/profile.example.json`, `lab/mala01/{__init__.py,runner.py,tasks.py}`, `lab/tests/test_pilot.py`
 - **M0 Provenance & Evidence Ledger (`lab/evidence/`):**
-  - Verbatim handoff archive texts in `lab/evidence/handoff/` (`MODEL-SYLLABUS.md`, `BIBLIOGRAPHY.md`, `BIBLIOGRAPHY.tsv`, `SHA256SUMS`, `MALA-01-v0.1.0.SHA256SUMS`)
-  - `lab/evidence/ledger.py` — strict 81-entry `BIBLIOGRAPHY.tsv` parser, SHA-256 verifier, syllabus module mapper (M0–M12), and ledger generator
-  - Generated `lab/evidence/PROVENANCE.json`, `lab/evidence/EVIDENCE-LEDGER.md`, `lab/evidence/M1-LIVE-CERTIFICATION.md`
-- **M2/M3 Experience Sidecar & Evaluation (`lab/experience/`, `lab/evaluation/`):**
+  - Verbatim handoff archive texts in `lab/evidence/handoff/` + `lab/evidence/ledger.py` (81-entry `BIBLIOGRAPHY.tsv` validator, SHA-256 verifier, epistemic guardrails) + `PROVENANCE.json`, `EVIDENCE-LEDGER.md`
+  - Complete live experimental evidence logs:
+    - [M1-LIVE-CERTIFICATION.md](evidence/M1-LIVE-CERTIFICATION.md)
+    - [M2-DECODING-ABLATION.md](evidence/M2-DECODING-ABLATION.md)
+    - [M4-OPSD-MATH-REPRO.md](evidence/M4-OPSD-MATH-REPRO.md)
+    - [M8-OPERATOR-ABLATION.md](evidence/M8-OPERATOR-ABLATION.md)
+    - [M5-M10-GPU-STUDY.md](evidence/M5-M10-GPU-STUDY.md)
+    - [M11-CONFIRMATORY-REPORT.md](evidence/M11-CONFIRMATORY-REPORT.md)
+- **M2/M3 Experience Sidecar, Decoding Telemetry & Independent MALA-02 Suite (`lab/experience/`, `lab/evaluation/`):**
   - `lab/experience/{schema.py,ingest.py,replay.py}` — append-only `experience/1` sidecar, assistant loss-mask & token-prefix round-trip validator, separate `privileged-feedback/1` chronology/leakage guards, symlink-safe workspace snapshots & counterfactual state forking
-  - `lab/evaluation/{metrics.py,stats.py,economics.py,holdout.py,decoding_proxy.py}` — failure taxonomy, empirical reach & accuracy-vs-cost curves, task-clustered paired permutation & cluster bootstrap CI, non-inferiority gate, break-even economics, sealed holdout manifest hashing, and loopback-only decoding-control & exact token-telemetry proxy
+  - `lab/evaluation/{metrics.py,stats.py,economics.py,holdout.py,decoding_proxy.py,coding_suite.py,coding_runner.py}` — failure taxonomy, empirical reach & accuracy-vs-cost curves, task-clustered paired permutation & cluster bootstrap CI, non-inferiority gate, break-even economics, SHA-256 sealed holdout manifests, loopback decoding-control & exact token-telemetry proxy, and the 6-family 48-task independent multi-file MALA-02 coding suite verified in read-only `bwrap`
 - **M4–M6 Training Objectives (`lab/training/`):**
-  - `lab/training/opsd/{objective.py,torch_trainer.py,run_m4_math_repro.py}` — exact Zhao et al. (2026) Eq. (6)–(9) forward KL / reverse KL / JSD, per-token pointwise $f$-divergence clipping $\sum_v \min(\ell^{(f)}_{n,v}, \tau)$, detached-teacher analytical gradients, chunked full-vocab PyTorch GPU trainer, frozen-teacher digest guard, Appendix C token categories, Figure 2 non-leaking prompt builder, and reduced-budget GPU MATH-500 reproduction harness
-  - `lab/training/sdpo/hindsight.py` — SDPO turn-local hindsight arms (`no_feedback`, `raw_demonstration`, `compressed_hindsight`) with causal chronology and failure-trajectory coverage checks
-  - `lab/training/opd/counterfactual.py` — vocabulary/channel alignment validator (refuses to label chat text or top-$k$ logprobs as exact forward KL), paired task-clustered intervention value estimator, balanced episode-level randomized guard assignment
-- **M7–M11 Interventions & Registry (`lab/interventions/`, `lab/registry/`):**
-  - `lab/interventions/wsp/proposal.py` — declarative allowlisted tensor-edit validator, disposable-copy applier, bit-exact rollback verifier, norm-matched random & sham controls
-  - `lab/interventions/operators/reference.py` — deterministic reference operators (repeated-action detector, structured tool-call validator, bounded AST arithmetic verifier) and gated ablation harness (`active`, `gate_off`, `sham`, `no_operator`)
-  - `lab/interventions/hyperthink/adapter.py` — task-scoped conditional delta session with immutable base-weight verification & mandatory per-task reset, plus M10 destination policy selector
-  - `lab/registry/store.py` — workspace-disjoint immutable candidate manifest registry and operator-only promotion gate
+  - `lab/training/opsd/{objective.py,torch_trainer.py,run_m4_math_repro.py}` — exact Zhao et al. (ICML 2026) Eq. (6)–(9) forward KL / reverse KL / JSD, chunked full-vocab PyTorch GPU trainer with pointwise $f$-divergence clipping $\sum_v \min(\ell^{(f)}_{n,v}, \tau)$, physically separate frozen teacher verified by SHA-256 digest, and scaled-budget MATH-500 reproduction harness
+  - `lab/training/sdpo/hindsight.py`, `lab/training/opd/counterfactual.py`, `lab/training/run_m5_m10_gpu_suite.py` — live dual-GPU SDPO turn-local compressed hindsight, counterfactual replay, WSP, task-scoped adapters, and continual retention suite
+- **M7–M11 Interventions, Confirmatory Harness & Registry (`lab/interventions/`, `lab/registry/`):**
+  - `lab/interventions/wsp/proposal.py`, `lab/interventions/operators/{reference.py,run_m8_live_ablation.py}`, `lab/interventions/hyperthink/adapter.py`
+  - `lab/registry/{store.py,run_m11_confirmatory.py}` — workspace-disjoint immutable candidate manifest registry, fail-closed operator-only promotion gate, and untouched sealed holdout confirmatory runner
 - **Verification tests (`lab/tests/`):**
-  - Frozen `test_pilot.py` (12 tests) + `test_evidence.py`, `test_experience_and_eval.py`, `test_training.py`, `test_interventions_and_registry.py` (18 additional tests; 30 total).
+  - **35 unit/integration/bwrap/PyTorch tests** (12 frozen MALA-01 + 23 M0–M11 & MALA-02 bwrap tests).
 
 ## 2. What was actually executed
 
@@ -40,10 +41,12 @@ Structured per `MODEL-SYLLABUS.md` §5.
 | M1 live GPU 4-model matrix (`qwen3.5:9b-vram-fit`, `gemma4:12b-it-qat`, `qwen3.8:27b`, `nemotron-3.5-lightning:475k`, seed `101`) | `PASS` (15/16 op., 15/15 eval.) | `$HOME/mala-runs/m1-gpu-batch-4models-20261202-213144.json` (RTX 4080 SUPER + RTX 5070, Driver `580.196.07`); 16/16 functional passes, 15/16 operational passes, 1 provider XML parse HTTP 500 on `qwen3.5:9b-vram-fit` `parser-101` cleanly excluded by fail-closed runner & `experience/1` |
 | M1 live GPU 16-episode small-model scaling matrix (`qwen3.5:0.8b`, `qwen3.5:2b`, `qwen3.5:4b`, seeds `101`–`102`, `repeats=2`) | `PASS` (48 GPU episodes) | `$HOME/mala-runs/m1-gpu-16ep-small-batch-20261202-215221.json` (`100% GPU`): `0.8b` 0/16 op. (1/16 func., 2 XML HTTP 500), `2b` 6/16 op. (12/16 func., 6 `step_budget_or_repeat_halt_correct_patch`, 5/8 reach), `4b` 16/16 op. (0 infra err) |
 | M2 live GPU decoding & stopping ablation (`qwen3.5:2b` A/B1/B2/B3 + `nemotron-3-nano:4b-bf16` think-off) | `PASS` (52 GPU episodes, 0 infra err) | [M2-DECODING-ABLATION.md](evidence/M2-DECODING-ABLATION.md): Arm B1 (`t=0.2, pp=0.0`, think ON) jumped `2b` op. pass `37.5% → 87.5%` (`+50pp`, exact `p=0.031`, `-42%` wall time), 8/8 portfolio empirical reach; `nemotron-3-nano:4b` think-off resolved `empty_assistant_reply` (`3/4` op. pass) |
-| M4 reduced-budget GPU OPSD math reproduction (`Qwen/Qwen3-1.7B` bf16, MATH-500 Levels 3–5, Base vs SFT vs OPSD) | `PASS` (infra) / `NULL` (held-out gain) | [M4-OPSD-MATH-REPRO.md](evidence/M4-OPSD-MATH-REPRO.md): exact full-vocab forward KL + pointwise clip (`tau=1.0`, `6.3/3.7 GiB` dual-GPU, frozen teacher SHA-256 verified); held-out test (24) Base `7/24`, SFT `5/24`, OPSD `6/24` (null at 48 steps / 512-tok ceiling where 14–16/24 outputs truncated) |
-| Isolated GPU PyTorch/HF training venv (`$HOME/mala-venvs/lab-gpu`) | `PASS` | Python `3.12.16`, `torch 2.11.0+cu128` (`cuda: True` on RTX 4080 SUPER + RTX 5070), `transformers 5.25.1`, `peft 0.22.0`, `accelerate 1.16.0`, `datasets 5.2.0`; `lab/tests/` `32/32` pass under venv |
-| Lab unit/negative/boundary suite (`lab/tests/`) | `PASS` | `python3 -m unittest discover -s tests -v`: 32/32 OK in GPU venv (31/32 + 1 torch-skipped in system Python 3.10) |
-| M5–M11 live coding adaptation / WSP / operator / confirmatory holdout runs | `NOT RUN` | Ready after constructing non-pilot independent coding tasks + sealed holdout manifest |
+| M4 scaled-budget dual-GPU OPSD math study (`Qwen/Qwen3-1.7B` bf16, MATH-500 L3–5, `n_train=64`, `n_test=48`, `max_tok=1536`) | `PASS` (vs SFT) / `NULL` (vs Base) | [M4-OPSD-MATH-REPRO.md](evidence/M4-OPSD-MATH-REPRO.md): Base `27/48` (`56.3%`), SFT `10/48` (`20.8%`, `-35.4pp` collapse `p=0.0002`), **OPSD `28/48` (`58.3%`, `+37.5pp` vs SFT `p=0.0006`, truncations `10→6`, frozen teacher verified)** |
+| M2/M8 independent MALA-02 `dev` decoding & operator ablation (`qwen3.5:4b`, 6 arms × 12 multi-file tasks = 72 episodes, 0 infra err) | `PASS` (`B1`) / `NEG` (`I_active` acc) | [M8-OPERATOR-ABLATION.md](evidence/M8-OPERATOR-ABLATION.md): `A_default` `1/12`, **`B1` `4/12` (`+25pp`, `-23%` wall)**, `B3` (think OFF) `1/12`, M8 `I_active`/`gate_off`/`sham` all `3/12` (`I_active` cut wall `-29.5%` vs `gate_off` but did not beat `B1` accuracy) |
+| M5–M10 dual-GPU coding, counterfactual, WSP, routed adapter & continual retention study (`Qwen/Qwen3-1.7B` bf16, MALA-02 + MATH-500 retention) | `PASS` (executed) / honest mixed | [M5-M10-GPU-STUDY.md](evidence/M5-M10-GPU-STUDY.md): 0/12 strict 1-shot task pass; case-level `E_OPSD_ref` `39.2%` > `F_SDPO_compressed` `36.9%` > `Base` `32.8%` > `D_SFT` `25.8%` (`E vs D`: `+13.3pp`, `p=0.0078`); M6 CF null (`0.0`); M7 WSP null + bit-exact rollback; M9 router `12/12`; M10 selector chose `Base_unmodified` |
+| M11 untouched 18-task sealed holdout confirmatory study (`qwen3.5:4b`, manifest `2d5cfa94...`, 36 episodes, 0 infra err) | `PASS` (numeric bound) / `AWAITING OPERATOR` | [M11-CONFIRMATORY-REPORT.md](evidence/M11-CONFIRMATORY-REPORT.md): **`A_default` `4/18` (`22.2%`, `783s`) → `B1` `8/18` (`44.4%`, `603s`, `+22.2pp`, `0` regressions, 95% CI `[+5.6, +44.4]`, `2.6×` better cost/success, break-even `39` eps)**; immutable manifest registered; auto-promotion gate failed closed |
+| Isolated GPU PyTorch/HF training venv (`$HOME/mala-venvs/lab-gpu`) | `PASS` | Python `3.12.16`, `torch 2.11.0+cu128` (`cuda: True` on RTX 4080 SUPER + RTX 5070), `transformers 5.25.1`, `peft 0.22.0`, `accelerate 1.16.0`, `datasets 5.2.0`; `lab/tests/` `35/35` pass under venv |
+| Lab unit/negative/boundary/bwrap suite (`lab/tests/`) | `PASS` | `35/35` OK in GPU venv (`34/35` + 1 torch-skipped in system Python 3.10) |
 
 ## 3. Results including negatives and baseline observations
 
@@ -57,20 +60,26 @@ Structured per `MODEL-SYLLABUS.md` §5.
 
 ## 4. Claim status
 
-- **Supported:** MALA-01 v0.1.0 harness integrity across **121 live episodes** (including fail-closed exclusion of 3 provider HTTP 500 XML errors); M2 decoding controls recover `+50pp` operational accuracy on `qwen3.5:2b` (`p=0.031` exploratory) and resolve `nemotron-3-nano:4b`'s empty-reply defect without weight edits; exact PyTorch GPU OPSD full-vocab forward KL + pointwise clipping + frozen teacher parity (`32/32` unit tests + live dual-GPU run).
-- **Null / not yet replicated at full budget:** Reduced-budget 48-step / 512-token non-thinking LoRA OPSD on `Qwen3-1.7B` MATH-500 Levels 3–5 did not produce a held-out accuracy gain over Base (`6/24` vs `7/24`); full-budget Zhao et al. Table 2 replication (`≥1024–16k` tokens, larger train set) remains untested.
-- **Not yet tested:** Hypotheses H1–H3 in `SPEC-012` on independent non-pilot coding tasks; SDPO/OPD/WSP/operator/HyperThink empirical gains; break-even amortization; confirmatory sealed holdout.
-- **Explicitly rejected as unsupported:** Any claim that Gemini 4 Neon uses OPSD, WSP, HyperThink, or weight-space micromachines.
+- **Supported across live execution (229 total live Ollama + `bwrap` episodes + dual-GPU PyTorch runs):**
+  - MALA-01 v0.1.0 & MALA-02 harness integrity, read-only `bwrap` scoring, fail-closed infrastructure error exclusion, and untouched Nim authority kernel.
+  - **Bounded decoding calibration (`Arm B1`)** transfers from MALA-01 (`qwen3.5:2b`: `37.5% → 87.5%`, `p=0.031`) to harder independent multi-file MALA-02 (`qwen3.5:4b` `dev`: `1/12 → 4/12`; untouched 18-task `sealed_holdout`: **`4/18 → 8/18`, `+22.2pp`, `0` regressions, 95% CI `[+5.6pp, +44.4pp]`, `-23%` wall time & tokens, break-even `39` episodes**).
+  - **On-policy OPSD (`clip_tau=1.0`, frozen initial teacher)** strongly avoids off-policy SFT distribution collapse on both MATH-500 Levels 3–5 (`+37.5pp` over SFT, `p=0.0006`) and MALA-02 coding cases (`+13.3pp` over SFT, `p=0.0078`) with zero retention loss.
+- **Negative / null results honestly retained:**
+  - Setting `presence_penalty = 0.0` at low temperature on hard MALA-02 tasks caused `qwen3.5:2b` infinite-loop timeouts (`8/12`); bounded `presence_penalty = 0.5, max_tokens = 2048` eliminated all hangs (`0/108` infra errors across M8 + M11).
+  - Disabling thinking (`B3`) collapsed `qwen3.5:4b` accuracy on multi-file MALA-02 (`33.3% → 8.3%`).
+  - M8 advisory loop/env operator (`I_active`) did not improve accuracy over plain `B1` (`3/12` vs `4/12`).
+  - M4 OPSD (`28/48` vs Base `27/48`, `p=1.0`), M5 coding LoRAs (`0/12` strict 1-shot), M6 static counterfactual hint (`delta=0.0`), and M7 sparse WSP edit (`delta=0.0` vs random/sham, bit-exact rollback verified) did not yet achieve cost-amortizable superiority over unmodified Base.
+- **Explicitly rejected as unsupported:** Any claim that Gemini 4 Neon uses OPSD, WSP, HyperThink, or weight-space micromachines, or that our reduced-budget LoRA runs replicate Zhao et al.'s full-budget Table 2 AIME/HMMT numbers.
 
 ## 5. Security/provenance audit and limitations
 
 - `src/` (Nim authority kernel, policy, journal, latch, sandbox, approvals) is untouched.
-- Frozen MALA-01 v0.1.0 files retain bit-exact SHA-256 checksums.
-- All live runs used loopback-only Ollama (`local_no_forwarding: true`), read-only bubblewrap verification, separate state/workspace directories outside the repo, and zero external teacher or network calls.
-- Current CLI does not expose exact sampled token IDs, logprobs, or RNG seeds (`token_capture_mode: "unavailable_from_cli"`).
+- Frozen MALA-01 v0.1.0 files retain bit-exact SHA-256 checksums (`7/7 OK`).
+- All 229 live agent episodes used loopback-only Ollama (`local_no_forwarding: true`), read-only network-unshared `bwrap` verification, separate state/workspace directories outside the repo, and zero external teacher calls; automatic promotion gate failed closed (`approved: false`).
+- M11 sealed holdout sample size (`n = 18` tasks) is pilot-scale confirmatory (`p = 0.128`, 95% CI `[+5.6pp, +44.4pp]`); full statistical power (`p < 0.05` at 80% power) requires expanding independent tasks to `≥40–60`.
 
-## 6. Next smallest falsifiable experiment & operator actions required
+## 6. Next operator action & optional future work
 
-1. **M4 scaled-budget follow-up (if pursuing math replication):** Re-run [run_m4_math_repro.py](training/opsd/run_m4_math_repro.py) with `--eval-max-tokens 1536 --gen-max-tokens 1024 --n-train 128` (and batched rollout generation) to eliminate the 512-token truncation bottleneck (`14–16/24` truncated) and test whether OPSD separates positively from Base and SFT at adequate budget.
-2. **Independent non-pilot coding benchmark & sealed holdout (M2/M3 → M5/M8 gate):** Because `qwen3.5:2b` Arm B1 already reaches `87.5%` on the 8 synthetic pilot tasks, build a larger independent coding task suite + freeze a SHA-256 sealed holdout manifest (`lab/evaluation/holdout.py`) before running M5 SDPO/hindsight or M8 operator ablations.
-3. **M8 deterministic operator ablation on `qwen3.5:0.8b` / `2b`:** Test whether harness-side repeated-action detection (`RepeatedActionDetector`) or structured XML/tool-call validation improves `0.8b` (`0/16`) and recovers the remaining `1/16` `halt_correct_patch` failure on `2b` Arm B1.
+1. **Operator promotion decision (`M11`):** Review [M11-CONFIRMATORY-REPORT.md](evidence/M11-CONFIRMATORY-REPORT.md) and decide whether to explicitly approve `cand-m2-qwen35-4b-arm-B1` (reversible decoding config: `t=0.2, pp=0.5, max_tokens=2048`, thinking ON) as the default Malyutka Ollama profile for `qwen3.5:4b`.
+2. **Optional M4/M5 scale-up:** To test whether OPSD/SDPO surpasses Base (not just SFT) at statistically significant margins, scale `run_m4_math_repro.py` / multi-turn coding SDPO to `≥256` train problems with `enable_thinking=True` and multi-turn `bwrap` execution rollouts.
+3. **Optional M12:** Tenstorrent lowering remains deferred per syllabus until a verified neural operator outperforms plain code (`M8` negative result currently favors plain code/decoding).

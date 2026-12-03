@@ -40,6 +40,7 @@ class LoopbackDecodingProxy:
         overrides: dict[str, Any],
         telemetry_path: pathlib.Path,
         timeout_sec: float = 300.0,
+        request_hook: Any = None,
     ) -> None:
         _assert_loopback(upstream_base_url)
         self.upstream_base_url = upstream_base_url.rstrip("/")
@@ -47,6 +48,7 @@ class LoopbackDecodingProxy:
         self.telemetry_path = pathlib.Path(telemetry_path)
         self.telemetry_path.parent.mkdir(parents=True, exist_ok=True)
         self.timeout_sec = float(timeout_sec)
+        self.request_hook = request_hook
         self._lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -75,16 +77,20 @@ class LoopbackDecodingProxy:
 
                 send_body = raw_body
                 req_meta: dict[str, Any] = {}
+                hook_meta: dict[str, Any] = {}
                 if is_chat and raw_body:
                     payload = json.loads(raw_body.decode("utf-8"))
                     for k, v in proxy.overrides.items():
                         if v is not None:
                             payload[k] = v
+                    if proxy.request_hook is not None:
+                        payload, hook_meta = proxy.request_hook(payload)
                     req_meta = {
                         "model": payload.get("model"),
                         "n_messages": len(payload.get("messages") or []),
                         "n_tools": len(payload.get("tools") or []),
                         "overrides": proxy.overrides,
+                        "hook": hook_meta,
                     }
                     send_body = json.dumps(payload).encode("utf-8")
 
@@ -140,12 +146,15 @@ class LoopbackDecodingProxy:
                         "tool_call_count": tool_call_count,
                     })
 
-                self.send_response(status)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(resp_bytes)))
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.wfile.write(resp_bytes)
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(len(resp_bytes)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(resp_bytes)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
 
             def do_GET(self) -> None:  # noqa: N802
                 self._forward("GET")
