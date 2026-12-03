@@ -4,7 +4,7 @@
 ## Here live: the strict config file, the helper call, paging, the in-run memo and the labelling of
 ## page text as untrusted data.
 
-import std/[json, os, posix, strutils, tables, times]
+import std/[json, monotimes, os, posix, strutils, tables, times]
 import ./[types, sandbox, memory, urlsafety]
 
 const
@@ -175,10 +175,10 @@ proc helperExe*(): string =
   if o.len > 0: return o
   getAppDir() / "malyutka_web"
 
-proc readReply(fd: cint; deadline: float): tuple[data: string, timedOut: bool] =
+proc readReply(fd: cint; deadline: MonoTime): tuple[data: string, timedOut: bool] =
   var chunk: array[16384, char]
   while true:
-    let left = int((deadline - epochTime()) * 1000.0)
+    let left = int((deadline - getMonoTime()).inMilliseconds)
     if left <= 0: return (result.data, true)
     var pfd = TPollfd(fd: fd, events: POLLIN, revents: 0)
     let r = poll(addr pfd, 1, cint(min(left, 500)))
@@ -220,14 +220,14 @@ proc callHelper*(req: JsonNode; timeoutSec: int; caFile: string; unconfined: boo
       break
     off += n
   discard posix.close(child.inFd)
-  let (data, timedOut) = readReply(child.outFd, epochTime() + timeoutSec.float + 8.0)
+  let (data, timedOut) = readReply(child.outFd, getMonoTime() + initDuration(seconds = timeoutSec + 8))
   discard posix.close(child.outFd)
   if sandboxed: killSandbox(child.pid)
   else:
     discard posix.kill(-child.pid, SIGKILL)
     discard posix.kill(child.pid, SIGKILL)
   var status: cint
-  discard waitpid(child.pid, status, 0)
+  while waitpid(child.pid, status, 0) < 0 and errno == EINTR: discard
   if timedOut: return %*{"ok": false, "error": "the web helper did not answer in time"}
   let reply = data.strip.splitLines()
   if reply.len == 0 or reply[0].len == 0:
@@ -254,6 +254,10 @@ proc defang(text: string): string =
   ## Page text must not be able to forge our own label.
   text.replace("[web_fetch", "[web-fetch").replace("[web_search", "[web-search")
       .replace("untrusted page text", "untrusted-page-text").replace("untrusted search results", "untrusted-search-results")
+
+proc cleanHeaderToken(s: string): string =
+  for c in defang(s):
+    if c >= ' ' and c != '\x7f': result.add c
 
 proc strArg(args: JsonNode; k: string): string =
   if args.kind == JObject and args.hasKey(k) and args[k].kind == JString: args[k].getStr else: ""
@@ -289,8 +293,9 @@ proc runWebFetch*(state: WebState; args: JsonNode; cfg: AgentConfig): ToolResult
   let status = page{"status"}.getInt
   let start = cutBoundary(text, offset)
   let stop = cutBoundary(text, start + limit)
-  var head = "[web_fetch " & page{"finalUrl"}.getStr(url) & " · HTTP " & $status & " · " & page{"contentType"}.getStr("?").split(';')[0]
-  if page{"title"}.getStr.len > 0: head.add " · title: " & defang(page{"title"}.getStr)
+  var head = "[web_fetch " & cleanHeaderToken(page{"finalUrl"}.getStr(url)) & " · HTTP " & $status & " · " &
+             cleanHeaderToken(page{"contentType"}.getStr("?").split(';')[0])
+  if page{"title"}.getStr.len > 0: head.add " · title: " & cleanHeaderToken(page{"title"}.getStr)
   head.add " · chars " & $start & "-" & $stop & " of " & $text.len
   if page{"truncated"}.getBool: head.add " · source truncated"
   if cached: head.add " · cached"

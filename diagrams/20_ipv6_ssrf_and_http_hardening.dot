@@ -1,0 +1,46 @@
+digraph ipv6_ssrf_http_hardening {
+    graph [bgcolor="#0d1117", rankdir=TB, fontname="Helvetica", fontcolor="#e6edf3", labelloc="t", fontsize=20,
+           label="20 · Web Egress Hardening: IPv6 Embedded-IPv4 SSRF, Secret Redaction & HTTP/1.1 Framing (I18)\n ", nodesep=0.35, ranksep=0.45];
+    node  [fontname="Helvetica", fontcolor="#e6edf3", color="#30363d", style="filled,rounded", shape=box, penwidth=2,
+           margin="0.2,0.14", fillcolor="#161b22", fontsize=11];
+    edge  [color="#8b949e", fontname="Helvetica", fontcolor="#adbac7", penwidth=1.5, arrowsize=0.85, fontsize=10];
+
+    in_req [label="URL or Search Query", color="#58a6ff", fillcolor="#13294d"];
+
+    subgraph cluster_secrets {
+        label="Secret-Leak Gate (urlsafety.nim)"; fontcolor="#d29922"; color="#d29922"; style="rounded";
+        sec1 [label="secretInUrl()\n• decodeUrl(paramName) → blocks ?%74oken=\n• decodeUrl(value) & path segments", color="#d29922"];
+        sec2 [label="looksLikeSecretValue() + secretInText()\n• splits on & ? / = : whitespace\n• sk-, sk_live_, rk_live_, ghp_/ghu_/ghr_,\n  glpat-, AKIA/ASIA, AIza, npm_, pypi-,\n  xox*, hf_, PEM private keys", color="#d29922"];
+        sec1 -> sec2;
+    }
+
+    subgraph cluster_v6 {
+        label="IPv6 & Metadata Floor Classification (urlsafety.nim)"; fontcolor="#f0883e"; color="#f0883e"; style="rounded";
+        v6a [label="Embedded IPv4 extraction\n• ::ffff:a.b.c.d (mapped)\n• ::ffff:0:a.b.c.d (RFC 2765 translated)\n• ::a.b.c.d (deprecated ::/96)\n• 64:ff9b::/96 & 64:ff9b:1::/48 (NAT64)\n• 2002::/16 (6to4)", color="#f0883e"];
+        v6b [label="Always-blocked Metadata Floor\n169.254.0.0/16 · 100.100.100.200\nfe80::/10 · fd00:ec2::254\n+ any embedded IPv4 in floor\n(never lifted by allowPrivateHosts)", color="#f85149", fillcolor="#3a1518"];
+        v6c [label="Additional IPv6 blocks & loopback\n• ORCHID 2001:10::/28, 2001:20::/28\n• ::/96, ::ffff:0:0:0/96, 64:ff9b:1::/48\n• loopbackHost checks IPv6 bytes\n  (recognises 0:0:0:0:0:0:0:1)", color="#f0883e"];
+        v6a -> v6b;
+        v6a -> v6c;
+    }
+
+    subgraph cluster_http {
+        label="HTTP/1.1 & HTML Hardening\n(httpfetch · htmltext · web)"; fontcolor="#3fb950"; color="#3fb950"; style="rounded";
+        h1 [label="Monotonic Deadline\ngetMonoTime() across\nconnect, headers, body", color="#3fb950"];
+        h2 [label="1xx Informational Loop\npreserves pipelined leftover\nbytes · capped at 5", color="#3fb950"];
+        h3 [label="Strict Transfer-Encoding\ninspects ALL TE headers\nhex-only chunk sizes\nverifies \\r\\n terminator", color="#3fb950"];
+        h4 [label="Redirect & Output Hygiene\nPOST → GET, headers stripped\n<pre> strips control chars\nheader tokens defanged", color="#3fb950"];
+        h1 -> h2 -> h3 -> h4;
+    }
+
+    deny [label="DENY / Refuse\n(never connects · never asks)", color="#f85149", fillcolor="#3a1518"];
+    safe [label="Bounded, labelled\nuntrusted text", color="#39c5cf", fillcolor="#0d2e2e"];
+
+    in_req -> sec1;
+    in_req -> v6a;
+    sec2 -> deny [label="credential hit", color="#f85149"];
+    v6b -> deny [label="metadata floor", color="#f85149"];
+    v6c -> deny [label="non-public", color="#f85149"];
+    sec2 -> h1 [label="clean"];
+    v6c -> h1 [label="vetted IP"];
+    h4 -> safe;
+}

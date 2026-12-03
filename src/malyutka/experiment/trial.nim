@@ -1,4 +1,4 @@
-## One episode of a randomized experiment (SPEC-012). Ties eligibility, the
+## One episode of a randomized experiment (SPEC-013). Ties eligibility, the
 ## randomizer and the recorder together in write-ahead order:
 ##
 ##   check eligibility (pre-treatment state) -> draw -> durable point record

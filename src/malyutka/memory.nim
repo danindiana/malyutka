@@ -6,7 +6,9 @@
 import std/[json, os, posix, strutils]
 import ./types
 
-var lO_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+var
+  lO_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+  lO_NONBLOCK {.importc: "O_NONBLOCK", header: "<fcntl.h>".}: cint
 
 const
   MaxMemoryBytes* = 8 * 1024
@@ -18,7 +20,7 @@ type MemoryError* = object of CatchableError
 proc readOperatorFile*(path: string; maxBytes: int; privateOnly: bool): tuple[text: string, problem: string] =
   ## Missing file = empty. Symlink, non-regular, foreign owner, oversize, or a
   ## writable-by-others mode (privateOnly: any group/other access) => problem.
-  let fd = posix.open(cstring(path), O_RDONLY or O_CLOEXEC or lO_NOFOLLOW)
+  let fd = posix.open(cstring(path), O_RDONLY or lO_NONBLOCK or O_CLOEXEC or lO_NOFOLLOW)
   if fd < 0:
     if errno != ENOENT: result.problem = "cannot open " & path & ": " & $strerror(errno)
     return
@@ -40,6 +42,9 @@ proc readOperatorFile*(path: string; maxBytes: int; privateOnly: bool): tuple[te
       if errno == EINTR: continue
       result.problem = "read failed: " & path; return
     if n == 0: break
+    if result.text.len + n > maxBytes:
+      result.text.setLen(0)
+      result.problem = path & " is larger than " & $maxBytes & " bytes"; return
     for i in 0 ..< n: result.text.add buf[i]
 
 proc writePrivate*(path, data: string) =
@@ -56,7 +61,10 @@ proc writePrivate*(path, data: string) =
       discard posix.close(fd); removeFile(tmp)
       raise newException(MemoryError, "memory write failed: " & $strerror(errno))
     off += n
-  discard fsync(fd)
+  if fsync(fd) != 0:
+    let e = $strerror(errno)
+    discard posix.close(fd); removeFile(tmp)
+    raise newException(MemoryError, "memory fsync failed: " & e)
   discard posix.close(fd)
   moveFile(tmp, path)
 

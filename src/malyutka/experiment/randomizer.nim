@@ -1,4 +1,4 @@
-## Seeded, counter-based treatment assignment (SPEC-012).
+## Seeded, counter-based treatment assignment (SPEC-013).
 ##
 ## Every draw is a pure function of (study seed, episode id, decision-point
 ## index k):

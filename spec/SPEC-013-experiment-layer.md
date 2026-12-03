@@ -1,4 +1,4 @@
-# SPEC-012 — Experiment layer (Malyutka-RC-02, part 1)
+# SPEC-013 — Experiment layer (Malyutka-RC-02, part 1)
 
 **Status:** part 1 implemented, pilot design frozen (recorder, randomizer, eligibility, trial coordinator); not yet wired into
 the guidance loop. Parts 2–3 (intervention delivery, evaluator, pilot runner) are specified below as

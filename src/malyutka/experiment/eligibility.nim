@@ -1,4 +1,4 @@
-## Decision-point eligibility with a symmetric outcome-window lockout (SPEC-012).
+## Decision-point eligibility with a symmetric outcome-window lockout (SPEC-013).
 ##
 ## Pure state, no I/O. A decision point is eligible iff
 ##

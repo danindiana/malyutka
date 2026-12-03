@@ -572,5 +572,62 @@ case "$out" in *"TUI-STUB bin="*"malyutka"*" args=--skin ares"*) ok "tui: 'malyu
 out=$(MALYUTKA_TUI=/nonexistent/tui "$BIN" tui 2>&1)
 case "$out" in *"not built"*"Usage:"*) ok "tui: a missing TUI falls back to the help with a build hint";; *) bad "missing tui: $out";; esac
 
+# 17. Provider retry (500 -> 200 retries and succeeds; 400 never retries), trajectory export, and lock-file GC.
+P9=$((P7 + 90))
+export MALYUTKA_STATE_DIR="$WORK/m9/state"; mkdir -p "$MALYUTKA_STATE_DIR"
+cat > "$WORK/fake_flaky.py" <<'PY'
+import http.server, json, sys
+port = int(sys.argv[1]); mode = sys.argv[2]; count_file = sys.argv[3]
+n = 0
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        global n
+        length = int(self.headers.get("Content-Length", "0"))
+        _ = self.rfile.read(length)
+        n += 1
+        with open(count_file, "w") as f: f.write(str(n))
+        if mode == "500then200" and n == 1:
+            self.send_response(500); self.end_headers(); self.wfile.write(b"XML syntax error")
+            return
+        if mode == "400":
+            self.send_response(400); self.end_headers(); self.wfile.write(b"bad request")
+            return
+        body = json.dumps({"choices": [{"message": {"role": "assistant", "content": "recovered after retry"}}]}).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+PY
+python3 -I "$WORK/fake_flaky.py" "$P9" "500then200" "$WORK/m9_c1" >/dev/null 2>&1 &
+PID9A=$!; sleep 0.5
+"$BIN" run --provider:vllm --model:fake --base-url:http://127.0.0.1:$P9 --provider-retries:2 --json 'retry 500' > "$WORK/m9a.trace" 2> "$WORK/m9a.err"; rc=$?
+kill "$PID9A" 2>/dev/null
+if [ "$rc" -eq 0 ] && grep -q '"provider.retry"' "$WORK/m9a.trace" && grep -q 'recovered after retry' "$WORK/m9a.err" && [ "$(cat "$WORK/m9_c1")" = "2" ]; then
+  ok "retry: HTTP 500 triggers visible provider.retry and succeeds on retry"
+else bad "retry 500 (rc=$rc count=$(cat "$WORK/m9_c1" 2>/dev/null)): $(tail -2 "$WORK/m9a.err")"; fi
+
+python3 -I "$WORK/fake_flaky.py" $((P9 + 1)) "400" "$WORK/m9_c2" >/dev/null 2>&1 &
+PID9B=$!; sleep 0.5
+"$BIN" run --provider:vllm --model:fake --base-url:http://127.0.0.1:$((P9 + 1)) --provider-retries:2 --json 'no retry 400' > "$WORK/m9b.trace" 2> "$WORK/m9b.err"; rc=$?
+kill "$PID9B" 2>/dev/null
+if [ "$rc" -eq 1 ] && ! grep -q '"provider.retry"' "$WORK/m9b.trace" && [ "$(cat "$WORK/m9_c2")" = "1" ]; then
+  ok "retry: HTTP 400 fails immediately without retrying"
+else bad "retry 400 (rc=$rc count=$(cat "$WORK/m9_c2" 2>/dev/null))"; fi
+
+# Trajectory export from saved sessions + journal
+"$BIN" sessions --export:all --out:"$WORK/m9/traj.jsonl" --no-system >/dev/null 2>&1; rc=$?
+if [ "$rc" -eq 0 ] && python3 -c 'import json,sys; rows=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; assert len(rows)==2 and all(d["schema"]=="trajectory/1" and d["messages"][0]["role"]=="user" for d in rows) and any(d["stats"]["messages"]>=2 for d in rows)' "$WORK/m9/traj.jsonl"; then
+  ok "trajectory: sessions --export:all --out writes valid trajectory/1 JSONL"
+else bad "trajectory export (rc=$rc)"; fi
+
+# Lock-file GC removes stale completed writer locks cleanly
+dry=$("$BIN" journal --gc-locks --dry-run 2>&1)
+gc=$("$BIN" journal --gc-locks 2>&1)
+if echo "$dry" | grep -q 'would remove' && echo "$gc" | grep -q 'removed [1-9]'; then
+  ok "journal: --gc-locks removes stale dead-writer locks cleanly"
+else bad "journal gc-locks: dry=($dry) gc=($gc)"; fi
+unset MALYUTKA_STATE_DIR
+export MALYUTKA_STATE_DIR="$WORK/state"
+
 echo "integration: $pass passed, $fail failed"
 [ $fail -eq 0 ]

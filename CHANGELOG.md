@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased: experiment layer, part 1 (SPEC-012)
+## Unreleased: experiment layer, part 1 (SPEC-013)
 
 - New `src/malyutka/experiment/`: a reproducible micro-randomization layer for the Malyutka-RC-02 pilot.
   `randomizer.nim` (counter-based seeded draws, logged probabilities), `eligibility.nim` (warm-up and a
@@ -10,7 +10,68 @@
   (write-ahead order; a failing log disables the trial and never blocks the agent).
 - Not wired into the guidance loop yet; no change to the policy kernel, journal, approvals or tools.
 - New invariants **E1–E4** enforced, **E5** reserved. Tests: 33 new, no model involved; 21 mutants, 20
-  caught, one equivalent survivor documented in SPEC-012.
+  caught, one equivalent survivor documented in SPEC-013.
+
+## 0.11.0 — external adaptive learning laboratory (MALA-01 v0.1.0, M0–M11)
+
+Added the operator-run external adaptive learning laboratory (`lab/`) and frozen pilot specification (`spec/SPEC-012-adaptive-learning.md`) from the `Malyutka-Adaptive-Research-Handoff` package without modifying the Nim authority pipeline, policy kernel, journal, latch, or sandbox:
+
+- **Frozen MALA-01 v0.1.0 pilot (`spec/SPEC-012-adaptive-learning.md`, `lab/mala01/`):**
+  - Unpacked and SHA-256 verified baseline runner (`mala01/runner.py`), deterministic 4-family task fixtures (`clamp`, `parser`, `aggregate`, `dependency`), independent fail-closed bubblewrap verifier, operator profile template, and 12 frozen pilot unit tests (`lab/tests/test_pilot.py`).
+- **M0 provenance & evidence ledger (`lab/evidence/`):**
+  - Added verbatim handoff documents (`MODEL-SYLLABUS.md`, `BIBLIOGRAPHY.md`, `BIBLIOGRAPHY.tsv`, `SHA256SUMS`, `MALA-01-v0.1.0.SHA256SUMS`) and `evidence/ledger.py` validating all 81 bibliography entries, SHA-256 digests, and epistemic guardrails (`PROVENANCE.json`, `EVIDENCE-LEDGER.md`).
+- **M1 live baseline certification (`lab/evidence/M1-LIVE-CERTIFICATION.md`):**
+  - Certified end-to-end `./malyutka` + `bwrap` + local Ollama (`127.0.0.1:11434`) integration with 0 infrastructure errors across live smoke (`nemotron-3-nano:4b-bf16`) and 4-family (`qwen3.5:9b`, 4/4 operational passes) runs.
+- **M2–M11 modular research laboratory (`lab/experience/`, `lab/evaluation/`, `lab/training/`, `lab/interventions/`, `lab/registry/`):**
+  - Append-only `experience/1` sidecar, privileged-feedback chronology/leakage guards, and symlink-safe workspace replay snapshots.
+  - Failure taxonomy, empirical reach, task-clustered paired permutation & cluster bootstrap CI, non-inferiority gate, break-even economics, and SHA-256 sealed holdout manifests.
+  - OPSD objective (Zhao et al., ICML 2026 Eq. 6–9 + pointwise $f$-divergence clipping with analytical detached-teacher gradients), SDPO turn-local hindsight arms, and OPD vocabulary-alignment / counterfactual intervention estimators.
+  - WSP declarative allowlisted tensor-edit validator & bit-exact rollback, narrow deterministic reference operators with gated ablation modes, HyperThink immutable-base task-scoped adapter sessions, M10 destination selector, and workspace-disjoint immutable candidate registry with operator-only promotion gate.
+- **Tests:** 30 unit/negative/boundary tests in `lab/tests/` alongside all 11 Nim test suites.
+
+## 0.10.0 — provider retry, trajectory export, lock-file GC & AppArmor profile
+
+Delivered P2 backlog items (`todo/P2-provider-retry.md`, `todo/P2-trajectories.md`) and operational housekeeping:
+
+- **Provider retry on transient errors** (`--provider-retries:N`, default `2`, `0` = off; `providerRetries` in config):
+  - Retries only side-effect-free model requests (`p.next`) with bounded exponential backoff on HTTP 5xx, request/body timeouts, and transport errors (`TransientProviderError`).
+  - **Never** retries HTTP 4xx, bad API keys, non-JSON responses, or tool calls.
+  - Emits canonical `provider.retry` events (`attempt`, `maxRetries`, `backoffMs`, `reason`), surfaced in `consoleSink` (`RTRY`) and the Rust TUI (`malyutka-tui` 0.1.2).
+- **Trajectory export** (`src/malyutka/trajectory.nim`, `malyutka sessions --export[:all|last|ID] [--out:PATH] [--no-system]`):
+  - Pure read-side export correlating saved sessions (in OpenAI wire format) with write-ahead journal outcomes (`COMPLETED`, `FAILED`, `DENIED`, `UNKNOWN_OUTCOME`, etc.) and token/action statistics into canonical `trajectory/1` JSONL for evaluation and training (M8 harness laboratory).
+  - Fails closed on corrupt journals; writes `--out:PATH` atomically (`0600`, `O_NOFOLLOW`) and refuses to overwrite symlinks or directories.
+- **Safe journal lock-file GC** (`journal.gcLocks`, `malyutka journal --gc-locks [--dry-run]`):
+  - Under an exclusive journal lock, removes dead-writer `<state>/runs/*.lock` files **only** when the journal is healthy, the lock file is an operator-owned regular file whose non-blocking `flock` is free, and the writer has zero unresolved started actions (protecting alive runs, unresolved `UNKNOWN_OUTCOME` actions, and symlinks).
+- **Ubuntu 24.04 AppArmor profile** (`docs/apparmor/malyutka-bwrap`, `docs/apparmor/README.md`):
+  - Minimal profile granting `userns` only to `/usr/bin/bwrap` without relaxing `kernel.apparmor_restrict_unprivileged_userns` system-wide.
+- **Tests:** added unit tests in `test_core.nim`, `test_sessions.nim`, `test_invariants.nim`, `tui` (`cargo test`: 42 tests), and end-to-end CLI integration tests in `tests/integration.sh` (87 checks).
+
+## 0.9.1 — security and reliability hardening
+
+Full-repository security and reliability audit across the Nim harness, sandboxed web helper, and Rust TUI (dossier, threat matrix, verification log, and Graphviz diagrams 18–22 in `docs/hardening-2026-12/` and `docs/diagrams/`).
+
+- **Workspace & sandbox containment (I13):**
+  - Rewrote `search_files` to traverse strictly from `ws.fd` via `openat`/`O_NOFOLLOW`/`fdopendir`/`fstatat`, eliminating intermediate-symlink escapes (`link/sub`) and workspace-swap TOCTOU, capping recursion depth at 64, and fixing `*`/`?` wildcard globs.
+  - Added `O_NONBLOCK` before `fstat(S_ISREG)` in `readInWorkspace` so a workspace FIFO cannot hang the harness.
+  - Preserved existing regular-file permissions (`fstatat` + `0600` temp + `fchmod`) on `write_file` / `patch` so `0600` files stay private and `+x` scripts stay executable, plus parent-directory `fsync`.
+  - Switched `probeBwrap` to exclusive `0700` `mkdtemp`, and closed pipe descriptors on `fork()` failure in `spawnClean`.
+- **Web egress, IPv6 SSRF & HTTP/1.1 framing (I18):**
+  - Blocked deprecated IPv4-compatible IPv6 (`::/96`), IPv4-translated (`::ffff:0:0:0/96`), local-use NAT64 (`64:ff9b:1::/48`), and ORCHID (`2001:10::/28`, `2001:20::/28`) across `urlsafety` and `metadataFloor`; fixed `loopbackHost` to inspect parsed IPv6 bytes (`0:0:0:0:0:0:0:1`).
+  - URL-decoded query parameter names in `secretInUrl` (`?%74oken=...`), expanded credential token detection (`glpat-`, `AIza`, `ASIA`, `sk_live_`, `ghu_`/`ghr_`, `npm_`, `pypi-`, EC/DSA/PGP PEM keys), and tokenized search text on `&`, `?`, `/`.
+  - Fixed pipelined `1xx` response handling (preserving `leftover`, capped at 5), checked all `Transfer-Encoding` headers, enforced strict hex chunk sizes and `\r\n` terminators, reset `POST` to `GET` on redirects, stripped control characters inside HTML `<pre>` blocks, defanged `web_fetch` header tokens, validated `web-setup` port bounds, and moved deadlines to monotonic `getMonoTime()`.
+- **Terminal escape neutralization & approval/policy hardening (I14):**
+  - Added `sanitizeTerminal` in `events.nim` to neutralize C0, ESC, DEL, UTF-8 C1 (`U+0080`–`U+009F`, including CSI `U+009B`), and Unicode BiDi override/isolate controls in `ttyApprover` prompts and `consoleSink` logs.
+  - Switched approval timeouts to monotonic clocks, added `O_NONBLOCK` + in-loop byte caps to `readAllowlist`, and expanded `dangerousLayer` for chained `;rm`, `curl|python`/`perl`/`dash`, and `.git`/`.npmrc`/`.netrc`/`.pypirc`/`.gitconfig`/`.gitmodules` writes.
+- **State integrity, commitment-latch timing & provider resilience (I7, L1–L5):**
+  - Fixed `latch.nim` `JInt` timestamp decoding so integer timestamps enforce TTL expiry instead of decoding as `0.0`, and retried mandate ID collisions in `grant()`.
+  - Added `O_NONBLOCK` + `S_ISREG` + `st_uid == getuid()` + strict in-loop byte caps across journal, latch, session, archive, memory, and config readers; enforced `checkJournalPlacement` before loading state files (`web.json`, `memory.md`, `SOUL.md`); checked `realDir(root)` before `walkDir` in `skills.nim`; guaranteed MCP/tool shutdown on startup errors.
+  - Scrubbed provider `apiKey` from HTTP error snippets, rejected CR/LF in `apiKey`, bounded `await response.body` with the remaining monotonic timeout, validated `loadConfig` JSON object type and numeric bounds, and made `waitpid` EINTR-safe in `mcp.nim` and `web.nim`.
+- **Rust TUI (`malyutka-tui` 0.1.1):**
+  - Blocked CRLF/header injection in `ollama::host_port`, bounded HTTP reads to 4 MiB with write timeouts, and checked exact `HTTP/1.x 200` status lines.
+  - Added `transcript::sanitize` for transcript and approval modal rendering (wrapping `why`), gated `Event::Paste` over open modals/pickers, bounded non-symlink `/memory` reads to 16 KiB, and mapped exit code `7`.
+- **Documentation & tests:**
+  - Added regression tests across `test_core.nim`, `test_m2.nim`, `test_latch.nim`, `test_web.nim`, and `tui` unit tests (41 tests).
+  - Added `docs/hardening-2026-12/` and Graphviz diagrams 18–22 (`.dot`, `.png`, `.svg`) in `docs/diagrams/` and `diagrams/`.
 
 ## 0.9.0 web access (SPEC-011)
 

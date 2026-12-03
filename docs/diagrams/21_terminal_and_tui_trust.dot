@@ -1,0 +1,38 @@
+digraph terminal_and_tui_trust {
+    graph [bgcolor="#0d1117", rankdir=LR, fontname="Helvetica", fontcolor="#e6edf3", labelloc="t", fontsize=20,
+           label="21 · Terminal & TUI Untrusted-Text Boundary: Defeating Escape Injection & Local IPC Hazards\n ", nodesep=0.35, ranksep=0.45];
+    node  [fontname="Helvetica", fontcolor="#e6edf3", color="#30363d", style="filled,rounded", shape=box, penwidth=2,
+           margin="0.2,0.14", fillcolor="#161b22", fontsize=11];
+    edge  [color="#8b949e", fontname="Helvetica", fontcolor="#adbac7", penwidth=1.5, arrowsize=0.85, fontsize=10];
+
+    untrusted [label="Untrusted Inputs\n• model tool args & web queries\n• MCP tool errors & web titles\n• remote Ollama responses\n• terminal paste events", color="#f85149", fillcolor="#3a1518"];
+
+    subgraph cluster_nim {
+        label="Nim Harness (events.nim · approval.nim)"; fontcolor="#d29922"; color="#d29922"; style="rounded";
+        ns [label="sanitizeTerminal()\n• C0 (0x00–0x1F) & DEL → \\xHH\n• UTF-8 C1 (U+0080–U+009F,\n  incl. CSI U+009B) → \\u00HH\n• BiDi overrides/isolates\n  (U+202A–202E, 2066–2069) → \\uXXXX", color="#d29922", fillcolor="#2b2111"];
+        ntty [label="ttyApprover (/dev/tty)\nsanitized tool, args, reason\nmonotonic timeout", color="#3fb950"];
+        ncon [label="consoleSink (stderr)\nsanitized event lines\nUTF-8 safe truncation", color="#3fb950"];
+        ns -> ntty;
+        ns -> ncon;
+    }
+
+    subgraph cluster_tui {
+        label="Rust TUI (tui/src/)"; fontcolor="#58a6ff"; color="#58a6ff"; style="rounded";
+        ts [label="transcript::sanitize()\nstrips C0/C1/DEL/ESC & BiDi\n(preserves \\n where multiline)", color="#58a6ff", fillcolor="#13294d"];
+        tmod [label="Approval Modal (ui/mod.rs)\nsanitized tool, policy, reason, args\nwrapped multi-line why\nEvent::Paste gated while open", color="#3fb950"];
+        tol [label="Ollama Client (ollama.rs)\n• strict host_port (no CR/LF/@)\n• 4 MiB response cap + write timeout\n• exact HTTP/1.x 200 status line", color="#bc8cff"];
+        tmem [label="/memory & Exit Codes\n• symlink_metadata regular-file check\n• 16 KiB read cap\n• exit code 7 → mandate log error", color="#39c5cf"];
+        ts -> tmod;
+    }
+
+    op [label="Operator Terminal\nhonest approval prompts\nno cursor/title/BiDi spoofing\nno CRLF header injection", shape=oval, color="#3fb950", fillcolor="#12261e"];
+
+    untrusted -> ns [label="CLI / TTY"];
+    untrusted -> ts [label="JSONL events"];
+    untrusted -> tol [label="base URL / HTTP"];
+    ntty -> op;
+    ncon -> op;
+    tmod -> op;
+    tol -> op;
+    tmem -> op;
+}

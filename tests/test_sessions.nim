@@ -1,7 +1,7 @@
 ## M4-lite: incremental sessions, resume (invariant 15), memory, SOUL, personalities.
 
 import std/[asyncdispatch, json, os, posix, strutils, tables, times, unittest]
-import malyutka/[types, provider, core, tools, events, journal, session, memory, filetools]
+import malyutka/[types, provider, core, tools, events, journal, session, memory, filetools, trajectory]
 
 let root = getTempDir() / ("malyutka-sess-" & $getCurrentProcessId())
 createDir(root)
@@ -261,3 +261,46 @@ suite "system prompt: soul, personality, memory":
     createSymlink(dir / "SOUL.md", dir / "link.md")
     check loadSoul(dir / "link.md").problem.len > 0
     check loadSoul(dir / "absent.md").problem == ""
+
+suite "trajectory export":
+  test "exports sessions correlated with journal actions, supports --no-system and refuses corrupt journal":
+    let dir = fresh("traj")
+    let sessDir = dir / "sessions"
+    let jpath = dir / "journal.jsonl"
+    let j = openJournal(jpath, writer = "9M14-tr01")
+    j.append(%*{"rec": "intent", "action": "9M14-tr01-0001", "run": "9M14-tr01",
+                "tool": "write_file", "args": {"path": "x.txt"}})
+    j.append(%*{"rec": "decision", "action": "9M14-tr01-0001", "verdict": "ALLOW"})
+    j.append(%*{"rec": "started", "action": "9M14-tr01-0001"})
+    j.append(%*{"rec": "outcome", "action": "9M14-tr01-0001", "state": "COMPLETED", "ok": true})
+    j.append(%*{"rec": "intent", "action": "9M14-tr01-0002", "run": "9M14-tr01",
+                "tool": "shell", "args": {"command": "rm -rf /"}})
+    j.append(%*{"rec": "decision", "action": "9M14-tr01-0002", "verdict": "DENY"})
+    j.close()
+    saveSession(sessDir / "9M14-tr01.json", "9M14-tr01", smallHistory(),
+                SessionMeta(title: "first", provider: "mock", model: "q", status: "answered"))
+    let recs = exportTrajectories(sessDir, jpath, "all", includeSystem = true)
+    check recs.len == 1
+    let r = recs[0]
+    check r["schema"].getStr == TrajectorySchema
+    check r["run"].getStr == "9M14-tr01"
+    check r["messages"].len == 5 and r["messages"][0]["role"].getStr == "system"
+    check r["actions"].len == 2
+    check r["stats"]["completed"].getInt == 1 and r["stats"]["denied"].getInt == 1
+    check r["stats"]["toolCalls"].getInt == 1
+    let noSys = exportTrajectories(sessDir, jpath, "9M14-tr01", includeSystem = false)
+    check noSys.len == 1 and noSys[0]["messages"].len == 4
+    check noSys[0]["messages"][0]["role"].getStr == "user"
+    # atomic 0600 write + symlink refusal
+    let outFile = dir / "out.jsonl"
+    writeTrajectories(outFile, recs)
+    var st: Stat
+    doAssert stat(cstring(outFile), st) == 0
+    check (int(st.st_mode) and 0o777) == 0o600
+    check parseJson(readFile(outFile).strip)["run"].getStr == "9M14-tr01"
+    let sym = dir / "sym.jsonl"
+    createSymlink(outFile, sym)
+    expect IOError: writeTrajectories(sym, recs)
+    # corrupt journal fails closed
+    writeFile(jpath, readFile(jpath) & "\n{\"rec\":\"intent\",\"action\":\"bad\"}\n")
+    expect JournalError: discard exportTrajectories(sessDir, jpath, "all")

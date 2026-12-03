@@ -34,6 +34,7 @@ pub fn exit_meaning(code: i32) -> &'static str {
         4 => "halted",
         5 => "journal unavailable / unknown outcomes pending (see /journal)",
         6 => "journal corrupt",
+        7 => "mandate log unavailable or corrupt",
         _ => "terminated",
     }
 }
@@ -63,6 +64,7 @@ mod tests {
     #[test]
     fn exit_codes() {
         assert_eq!(exit_meaning(4), "halted");
+        assert_eq!(exit_meaning(7), "mandate log unavailable or corrupt");
         assert_eq!(exit_meaning(99), "terminated");
     }
 }

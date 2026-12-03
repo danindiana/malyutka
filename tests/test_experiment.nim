@@ -1,4 +1,4 @@
-## SPEC-012 experiment layer: randomizer (E1), eligibility and symmetric
+## SPEC-013 experiment layer: randomizer (E1), eligibility and symmetric
 ## lockout (E2), write-ahead decisions (E3), strict replay of the log (E4).
 ## No model, provider or agent loop is involved anywhere in this file.
 

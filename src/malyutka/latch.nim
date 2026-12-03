@@ -47,7 +47,9 @@ import std/[json, os, posix, strutils, sysrand, times]
 import ./[types, journal]   # journal: crc32, shared with the action journal
 
 proc c_flock(fd: cint; op: cint): cint {.importc: "flock", header: "<sys/file.h>".}
-var lO_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+var
+  lO_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+  lO_NONBLOCK {.importc: "O_NONBLOCK", header: "<fcntl.h>".}: cint
 const LOCK_EX = 2.cint
 const LOCK_UN = 8.cint
 
@@ -224,7 +226,7 @@ proc scanLatchContent*(content: string): LatchScan =
       bad("chain broken: prev " & r["prev"].getStr & ", expected '" & result.lastCrc & "'")
     let id = r["mandate"].getStr
     let rec = r["rec"].getStr
-    let t = r["t"].getFloat
+    let t = if r["t"].kind == JInt: float(r["t"].getInt) else: r["t"].getFloat
     let k = byId.find(id)
     if rec == "propose":
       if k >= 0: bad("mandate " & id & ": second propose")
@@ -297,7 +299,7 @@ proc checkLatchPlacement*(path, workspace: string) =
       "' overlaps the workspace '" & ws & "': the agent could rewrite its own mandates")
 
 proc openLog(path: string; write: bool): cint =
-  let flags = (if write: O_RDWR or O_APPEND or O_CREAT else: O_RDONLY) or O_CLOEXEC or lO_NOFOLLOW
+  let flags = (if write: O_RDWR or O_APPEND or O_CREAT else: O_RDONLY) or lO_NONBLOCK or O_CLOEXEC or lO_NOFOLLOW
   result = posix.open(cstring(path), flags, 0o600)
   if result < 0:
     if not write and errno == ENOENT: return -1
@@ -413,11 +415,15 @@ proc grant*(s: LatchStore; scope: JsonNode; operator: string): Mandate =
   if sp.len > 0: raise newException(ValueError, sp)
   if operator.len == 0 or operator.startsWith("model:"):
     raise newException(LatchError, "approval requires an operator identity")
-  let mid = newMandateId()
+  var mid = ""
+  let pmid = addr mid
   let dg = digestOf(scope)
   discard s.transact(proc(sc: LatchScan; now: float): seq[JsonNode] =
-    @[%*{"rec": "propose", "mandate": mid, "by": operator, "scope": scope, "digest": dg},
-      %*{"rec": "approve", "mandate": mid, "by": operator, "digest": dg}])
+    var cand = newMandateId()
+    while sc.find(cand) >= 0: cand = newMandateId()
+    pmid[] = cand
+    @[%*{"rec": "propose", "mandate": cand, "by": operator, "scope": scope, "digest": dg},
+      %*{"rec": "approve", "mandate": cand, "by": operator, "digest": dg}])
   let sc = s.scan()
   sc.mandates[sc.find(mid)]
 

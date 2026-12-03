@@ -3,7 +3,7 @@
 ## are DIRECT children of the harness (so --die-with-parent ties them to its
 ## life), and are all killed when the run ends.
 
-import std/[json, posix, strutils, times]
+import std/[json, monotimes, posix, strutils, times]
 import ./[types, sandbox]
 
 const
@@ -21,7 +21,7 @@ type
     eof: bool
     exited, announced: bool
     code: int
-    started: float
+    started: MonoTime
   ProcManager* = ref object
     procs: seq[BgProc]
     counter: int
@@ -106,7 +106,7 @@ proc runProcess*(m: ProcManager; args: JsonNode; cfg: AgentConfig): ToolResult =
                                        "ps", cfg.limitMemoryMb, cfg.limitPids)
     let h = startBackground(argv, ws.path, ws.fd, extra)
     inc m.counter
-    let p = BgProc(id: "p" & $m.counter, command: cmd, h: h, started: epochTime())
+    let p = BgProc(id: "p" & $m.counter, command: cmd, h: h, started: getMonoTime())
     m.procs.add p
     return ToolResult(ok: true, exitCode: 0, output: "started " & p.id & " (pid " & $int(h.pid) & ")",
       eventKind: "process.started",
@@ -147,7 +147,7 @@ proc runProcess*(m: ProcManager; args: JsonNode; cfg: AgentConfig): ToolResult =
     for p in m.procs:
       refresh(p)
       let cmd = if p.command.len > 60: p.command[0 ..< 60] & "…" else: p.command
-      lines.add p.id & "  " & p.state & "  " & $int(epochTime() - p.started) & "s  " & cmd
+      lines.add p.id & "  " & p.state & "  " & $(getMonoTime() - p.started).inSeconds & "s  " & cmd
     return ToolResult(ok: true, exitCode: 0, output: (if lines.len == 0: "no processes" else: lines.join("\n")))
   else:
     return fail("action must be start, poll, log, kill or list")

@@ -1,5 +1,8 @@
-import std/[json, os, strutils]
+import std/[json, os, posix, strutils]
 import ./[types, latch]
+
+var lO_NONBLOCK {.importc: "O_NONBLOCK", header: "<fcntl.h>".}: cint
+const MaxConfigFileBytes = 256 * 1024
 
 proc parseTheme*(s: string): Theme =
   case s.toLowerAscii
@@ -33,11 +36,35 @@ proc defaultConfig*(): AgentConfig =
   result.baseUrl = getEnv("MALYUTKA_BASE_URL", "http://127.0.0.1:11434")
   result.apiKey = getEnv("MALYUTKA_API_KEY", "")
 
+proc readConfigFile(path: string): string =
+  let fd = posix.open(cstring(path), O_RDONLY or lO_NONBLOCK or O_CLOEXEC)
+  if fd < 0:
+    raise newException(IOError, "config file not found: " & path)
+  defer: discard posix.close(fd)
+  var st: Stat
+  if fstat(fd, st) != 0 or not S_ISREG(st.st_mode):
+    raise newException(IOError, "config path is not a regular file: " & path)
+  if st.st_size > MaxConfigFileBytes:
+    raise newException(IOError, "config file exceeds " & $MaxConfigFileBytes & " bytes")
+  var buf: array[4096, char]
+  while true:
+    let n = posix.read(fd, addr buf[0], buf.len)
+    if n < 0:
+      if errno == EINTR: continue
+      raise newException(IOError, "cannot read config file: " & $strerror(errno))
+    if n == 0: break
+    if result.len + n > MaxConfigFileBytes:
+      raise newException(IOError, "config file exceeds " & $MaxConfigFileBytes & " bytes")
+    for i in 0 ..< n: result.add buf[i]
+
 proc loadConfig*(path: string; base = defaultConfig()): AgentConfig =
   result = base
-  if not fileExists(path):
-    raise newException(IOError, "config file not found: " & path)
-  let j = parseJson(readFile(path))
+  var j: JsonNode
+  try: j = parseJson(readConfigFile(path))
+  except JsonParsingError as e:
+    raise newException(ValueError, "invalid JSON in config file: " & e.msg)
+  if j.kind != JObject:
+    raise newException(ValueError, "config file must be a JSON object")
   if j.hasKey("provider"): result.providerName = j["provider"].getStr
   if j.hasKey("model"): result.model = j["model"].getStr
   if j.hasKey("baseUrl"): result.baseUrl = j["baseUrl"].getStr
@@ -64,9 +91,22 @@ proc loadConfig*(path: string; base = defaultConfig()): AgentConfig =
   if j.hasKey("maxOutputBytes"): result.maxOutputBytes = j["maxOutputBytes"].getInt
   if j.hasKey("repeatLimit"): result.repeatLimit = j["repeatLimit"].getInt
   if j.hasKey("requestTimeoutSec"): result.requestTimeoutSec = j["requestTimeoutSec"].getInt
+  if j.hasKey("providerRetries"): result.providerRetries = j["providerRetries"].getInt
   if j.hasKey("theme"): result.theme = parseTheme(j["theme"].getStr)
   if j.hasKey("askFrom"):
     result.askEnabled = true
     result.askFrom = parseEffect(j["askFrom"].getStr)
   if j.hasKey("mandates"): result.mandates = j["mandates"].getBool
   if j.hasKey("scopeMissLimit"): result.scopeMissLimit = j["scopeMissLimit"].getInt
+  if result.maxSteps < 1: raise newException(ValueError, "maxSteps must be >= 1")
+  if result.shellTimeoutSec < 1: raise newException(ValueError, "shellTimeoutSec must be >= 1")
+  if result.requestTimeoutSec < 1: raise newException(ValueError, "requestTimeoutSec must be >= 1")
+  if result.maxOutputBytes < 1: raise newException(ValueError, "maxOutputBytes must be >= 1")
+  if result.approvalTimeoutSec < 1: raise newException(ValueError, "approvalTimeoutSec must be >= 1")
+  if result.maxProcesses < 1: raise newException(ValueError, "maxProcesses must be >= 1")
+  if result.repeatLimit < 0: raise newException(ValueError, "repeatLimit must be >= 0")
+  if result.contextWindow < 0: raise newException(ValueError, "contextWindow must be >= 0")
+  if result.limitMemoryMb < 0: raise newException(ValueError, "limitMemoryMb must be >= 0")
+  if result.limitPids < 0: raise newException(ValueError, "limitPids must be >= 0")
+  if result.scopeMissLimit < 0: raise newException(ValueError, "scopeMissLimit must be >= 0")
+  if result.providerRetries < 0: raise newException(ValueError, "providerRetries must be >= 0")

@@ -643,6 +643,22 @@ impl App {
             "agent.halt" => self
                 .items
                 .push(Item::Warn(format!("halted: {}", e.s("reason")))),
+            "provider.retry" => self.items.push(Item::Warn(format!(
+                "provider retry {}/{} ({}ms): {}",
+                e.payload
+                    .get("attempt")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
+                e.payload
+                    .get("maxRetries")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
+                e.payload
+                    .get("backoffMs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
+                e.s("reason")
+            ))),
             _ => {
                 if self.cfg.verbose {
                     self.items
@@ -1182,6 +1198,19 @@ mod picker_tests {
         let mut a = app();
         a.on_msg(Msg::Note("wrote web.json".into()));
         assert!(matches!(a.items.last(), Some(Item::Note(t)) if t == "wrote web.json"));
+    }
+
+    #[test]
+    fn provider_retry_event_becomes_warning() {
+        let mut a = app();
+        a.on_event(ev(
+            "provider.retry",
+            serde_json::json!({"attempt": 1, "maxRetries": 2, "backoffMs": 500, "reason": "provider HTTP 500"}),
+        ));
+        assert!(matches!(
+            a.items.last(),
+            Some(Item::Warn(t)) if t.contains("retry 1/2") && t.contains("HTTP 500")
+        ));
     }
 
     #[test]

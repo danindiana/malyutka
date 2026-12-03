@@ -6,7 +6,9 @@
 import std/[algorithm, json, os, posix, strutils, tables, times]
 import ./types
 
-var lO_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+var
+  lO_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+  lO_NONBLOCK {.importc: "O_NONBLOCK", header: "<fcntl.h>".}: cint
 
 const
   SessionSchema* = 2
@@ -83,8 +85,12 @@ proc appendArchive*(path, runId: string; messages: seq[Message]) =
   ## O_APPEND|O_NOFOLLOW, fsynced. Never read back into a prompt.
   if messages.len == 0: return
   createDir(parentDir(path))
-  let fd = posix.open(cstring(path), O_WRONLY or O_CREAT or O_APPEND or O_CLOEXEC or lO_NOFOLLOW, 0o600)
+  let fd = posix.open(cstring(path), O_WRONLY or O_CREAT or O_APPEND or lO_NONBLOCK or O_CLOEXEC or lO_NOFOLLOW, 0o600)
   if fd < 0: raise newException(SessionError, "cannot open archive " & path & ": " & $strerror(errno))
+  var st: Stat
+  if fstat(fd, st) != 0 or not S_ISREG(st.st_mode) or st.st_uid != getuid():
+    discard posix.close(fd)
+    raise newException(SessionError, "archive is not a regular file owned by the operator: " & path)
   var data = ""
   let at = stamp()
   let enc = encodeMessages(messages)
@@ -113,12 +119,14 @@ proc validId*(id: string): bool =
   true
 
 proc readRegular(path: string): string =
-  let fd = posix.open(cstring(path), O_RDONLY or O_CLOEXEC or lO_NOFOLLOW)
+  let fd = posix.open(cstring(path), O_RDONLY or lO_NONBLOCK or O_CLOEXEC or lO_NOFOLLOW)
   if fd < 0: raise newException(SessionError, "cannot open session " & path & ": " & $strerror(errno))
   defer: discard posix.close(fd)
   var st: Stat
   if fstat(fd, st) != 0 or not S_ISREG(st.st_mode):
     raise newException(SessionError, "session is not a regular file: " & path)
+  if st.st_uid != getuid():
+    raise newException(SessionError, "session is not owned by the operator: " & path)
   if st.st_size > MaxSessionBytes: raise newException(SessionError, "session file too large")
   var buf: array[16384, char]
   while true:
@@ -127,6 +135,8 @@ proc readRegular(path: string): string =
       if errno == EINTR: continue
       raise newException(SessionError, "session read failed")
     if n == 0: break
+    if result.len + n > MaxSessionBytes:
+      raise newException(SessionError, "session file too large")
     for i in 0 ..< n: result.add buf[i]
 
 proc strOf(j: JsonNode; k: string): string =

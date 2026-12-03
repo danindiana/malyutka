@@ -261,10 +261,26 @@ fn run_command(app: &mut App, line: &str, tx: &Sender<Msg>) {
             app.note("grant one with: malyutka mandate --grant --tools:shell --max-effect:B2 --actions:5 --ttl:600 --goal:'...'");
         }
         "/memory" => {
+            use std::io::Read;
             let p = state_dir().join("memory.md");
-            match std::fs::read_to_string(&p) {
-                Ok(t) if !t.trim().is_empty() => app.note(t.trim_end().to_string()),
-                Ok(_) => app.note("memory is empty"),
+            match std::fs::symlink_metadata(&p) {
+                Ok(m) if !m.file_type().is_file() => {
+                    app.note(format!(
+                        "refusing non-regular memory file at {}",
+                        p.display()
+                    ));
+                }
+                Ok(_) => match std::fs::File::open(&p) {
+                    Ok(f) => {
+                        let mut t = String::new();
+                        match f.take(16 * 1024).read_to_string(&mut t) {
+                            Ok(_) if !t.trim().is_empty() => app.note(t.trim_end().to_string()),
+                            Ok(_) => app.note("memory is empty"),
+                            Err(e) => app.note(format!("cannot read {}: {e}", p.display())),
+                        }
+                    }
+                    Err(_) => app.note(format!("no memory file at {}", p.display())),
+                },
                 Err(_) => app.note(format!("no memory file at {}", p.display())),
             }
         }
@@ -633,9 +649,14 @@ fn run_loop(
         if event::poll(Duration::from_millis(120))? {
             match event::read()? {
                 Event::Key(k) => on_key(app, k, &tx),
-                Event::Paste(s) => s
-                    .chars()
-                    .for_each(|c| app.insert(if c == '\r' { '\n' } else { c })),
+                Event::Paste(s)
+                    if app.approval.is_none()
+                        && app.skin_pick.is_none()
+                        && app.picker.is_none() =>
+                {
+                    s.chars()
+                        .for_each(|c| app.insert(if c == '\r' { '\n' } else { c }))
+                }
                 _ => {}
             }
         }

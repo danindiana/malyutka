@@ -1,4 +1,4 @@
-## Experiment log `exp/1` (SPEC-012): append-only, crash-safe, replayable.
+## Experiment log `exp/1` (SPEC-013): append-only, crash-safe, replayable.
 ##
 ## Durability and framing are the write-ahead journal's, reused unchanged:
 ## each record is "\n" & json & "\n", carries a writer id `w`, a per-writer

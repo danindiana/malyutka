@@ -3,7 +3,7 @@
 ## and everything it says is data: bounded lines, bounded results, bounded names,
 ## bounded time. Any protocol violation kills it and later calls fail cleanly.
 
-import std/[json, os, posix, strutils, times]
+import std/[json, monotimes, os, posix, strutils, times]
 import ./[types, sandbox, memory]
 
 const
@@ -15,7 +15,7 @@ const
   MaxConfigBytes = 64 * 1024
   MaxServers = 16
   MaxMessagesPerRequest = 10_000
-  ClientVersion = "0.8.0"
+  ClientVersion = "0.11.0"
   ProtocolVersion = "2024-11-05"
   MaxResultBytes* = 64 * 1024
 
@@ -156,7 +156,7 @@ proc kill*(c: McpConn) =
     discard posix.kill(-c.child.pid, SIGKILL)
     discard posix.kill(c.child.pid, SIGKILL)
   var status: cint
-  discard waitpid(c.child.pid, status, 0)
+  while waitpid(c.child.pid, status, 0) < 0 and errno == EINTR: discard
 
 proc fail(c: McpConn; msg: string) {.noreturn.} =
   ## Protocol/transport failure: the stream may be desynchronised, so the server dies.
@@ -174,7 +174,7 @@ proc sendLine(c: McpConn; msg: JsonNode) =
       c.fail("cannot write to the server: " & $strerror(errno))
     off += n
 
-proc readMessage(c: McpConn; deadline: float): JsonNode =
+proc readMessage(c: McpConn; deadline: MonoTime): JsonNode =
   while true:
     let nl = c.buf.find('\n')
     if nl >= 0:
@@ -187,7 +187,7 @@ proc readMessage(c: McpConn; deadline: float): JsonNode =
       if j.kind != JObject: c.fail("the server sent a non-object message")
       return j
     if c.buf.len > MaxLine: c.fail("a server line exceeded " & $MaxLine & " bytes")
-    let left = int((deadline - epochTime()) * 1000.0)
+    let left = int((deadline - getMonoTime()).inMilliseconds)
     if left <= 0: c.fail("timed out waiting for the server")
     var pfd = TPollfd(fd: c.child.outFd, events: POLLIN, revents: 0)
     let r = poll(addr pfd, 1, cint(left))
@@ -207,7 +207,7 @@ proc request(c: McpConn; meth: string; params: JsonNode; timeoutSec: int): JsonN
   inc c.nextId
   let id = c.nextId
   c.sendLine(%*{"jsonrpc": "2.0", "id": id, "method": meth, "params": params})
-  let deadline = epochTime() + timeoutSec.float
+  let deadline = getMonoTime() + initDuration(seconds = timeoutSec)
   for _ in 0 ..< MaxMessagesPerRequest:
     let m = c.readMessage(deadline)
     if m.hasKey("method"):
@@ -228,7 +228,11 @@ proc request(c: McpConn; meth: string; params: JsonNode; timeoutSec: int): JsonN
 
 # ---- connection ----------------------------------------------------------------
 
-proc clip(s: string; n: int): string = (if s.len <= n: s else: s[0 ..< n])
+proc clip(s: string; n: int): string =
+  if s.len <= n: return s
+  var cut = n
+  while cut > 0 and (ord(s[cut]) and 0xC0) == 0x80: dec cut
+  s[0 ..< cut]
 
 proc parseTool(t: JsonNode): tuple[ok: bool, tool: McpTool, why: string] =
   if t.kind != JObject or not t.hasKey("name") or t["name"].kind != JString:
@@ -309,7 +313,7 @@ proc callTool*(c: McpConn; tool: string; args: JsonNode; maxBytes = MaxResultByt
         if text.len > 0: text.add "\n"
         text.add piece
         if text.len > maxBytes:
-          text = text[0 ..< maxBytes]
+          text = clip(text, maxBytes)
           truncated = true
           break
     else:

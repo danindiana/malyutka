@@ -124,6 +124,8 @@ type
     baseUrl*: string
     apiKey*: string
     requestTimeoutSec*: int
+    providerRetries*: int       ## bounded retries on transient 5xx/timeout errors (default 2, 0 = off)
+    providerRetryBackoffMs*: int  ## base exponential backoff in ms (default 500)
     theme*: Theme
     jsonEvents*: bool
     askEnabled*: bool           ## approval layer on: effects >= askFrom yield ASK
@@ -141,5 +143,6 @@ proc baseConfig*(): AgentConfig =
     approvals: amDeny, approvalTimeoutSec: 300, unconfinedHost: false,
     shellTimeoutSec: 30, maxOutputBytes: 64 * 1024, repeatLimit: 3,
     providerName: "mock", model: "mock", baseUrl: "", apiKey: "",
-    requestTimeoutSec: 300, theme: thPlain, jsonEvents: false,
+    requestTimeoutSec: 300, providerRetries: 2, providerRetryBackoffMs: 500,
+    theme: thPlain, jsonEvents: false,
     askEnabled: false, askFrom: b1LocalReversible, mandates: false, scopeMissLimit: 3)

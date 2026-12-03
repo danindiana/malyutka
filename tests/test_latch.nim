@@ -331,3 +331,18 @@ suite "commitment latch":
       @[%*{"rec": "propose", "mandate": "M-forged", "by": "operator:t",
            "scope": scope, "digest": "00000000"}])
     check s.scan().health == lhCorrupt
+
+  test "L5 integer timestamps (JInt) in mandate records enforce expiry accurately":
+    let scope = grantScope(@["w"], ttl = 60)
+    let dg = digestOf(scope)
+    var r1 = %*{"rec": "propose", "mandate": "M-int1", "by": "operator:t", "scope": scope, "digest": dg,
+                "n": 1, "prev": "", "t": 1000}
+    r1["crc"] = %crc32($r1)
+    var r2 = %*{"rec": "approve", "mandate": "M-int1", "by": "operator:t", "digest": dg,
+                "n": 2, "prev": r1["crc"].getStr, "t": 1000}
+    r2["crc"] = %crc32($r2)
+    var r3 = %*{"rec": "use", "mandate": "M-int1", "by": "run:r1", "run": "r1", "action": "a1",
+                "n": 3, "prev": r2["crc"].getStr, "t": 1061}
+    r3["crc"] = %crc32($r3)
+    let sc = scanLatchContent($r1 & "\n" & $r2 & "\n" & $r3 & "\n")
+    check sc.health == lhCorrupt
