@@ -145,6 +145,44 @@ class TrainingModulesTests(unittest.TestCase):
         self.assertEqual(list(assign.values()).count("guard_enabled"), 2)
         self.assertEqual(list(assign.values()).count("student_baseline"), 2)
 
+    def test_torch_opsd_matches_reference_exact_loss_and_grads(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("PyTorch not installed in this interpreter")
+        from training.opsd.torch_trainer import (
+            extract_boxed_answer,
+            math_answers_match,
+            torch_opsd_forward_kl_loss,
+        )
+
+        t_list = [[1.5, -0.4, 0.2, 3.0], [-1.0, 2.5, 0.0, 0.4], [0.3, 0.3, -2.0, 1.1]]
+        s_list = [[0.1, 0.8, -0.5, 0.2], [1.2, -0.3, 0.7, -0.1], [-0.2, 0.5, 0.4, 0.9]]
+        mask = [0, 1, 1]
+
+        for tau in (None, 0.25, 0.05):
+            ref = opsd_full_vocab_loss(t_list, s_list, mask, divergence="forward_kl", clip_tau=tau)
+            t_ten = torch.tensor(t_list, dtype=torch.float32, requires_grad=True)
+            s_ten = torch.tensor(s_list, dtype=torch.float32, requires_grad=True)
+            m_ten = torch.tensor(mask, dtype=torch.long)
+
+            out = torch_opsd_forward_kl_loss(t_ten, s_ten, m_ten, clip_tau=tau, chunk_size=1)
+            out["loss"].backward()
+
+            self.assertAlmostEqual(float(out["loss"].item()), ref.loss, places=5)
+            self.assertEqual(out["eligible_tokens"], ref.eligible_tokens)
+            self.assertEqual(out["clipped_entries"], ref.clipped_entries)
+            # Teacher gradient must remain strictly None (detached).
+            self.assertIsNone(t_ten.grad)
+            for row_t, row_ref in zip(s_ten.grad.tolist(), ref.student_logit_grads):
+                for g_t, g_ref in zip(row_t, row_ref):
+                    self.assertAlmostEqual(g_t, g_ref, places=5)
+
+        self.assertEqual(extract_boxed_answer("Therefore \\boxed{\\frac{3}{4}}."), "\\frac{3}{4}")
+        self.assertTrue(math_answers_match("\\dfrac{3}{4}", "\\frac{3}{4}"))
+        self.assertTrue(math_answers_match("42.0", "42"))
+        self.assertFalse(math_answers_match(None, "42"))
+
 
 if __name__ == "__main__":
     unittest.main()

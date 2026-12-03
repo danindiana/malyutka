@@ -237,6 +237,32 @@ class ExperienceAndEvaluationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             assert_split_disjointness({"t1"}, {"t1"}, {"h1"})
 
+    def test_loopback_decoding_proxy_fail_closed_and_telemetry(self):
+        from evaluation.decoding_proxy import LoopbackDecodingProxy, summarize_telemetry_jsonl
+        with tempfile.TemporaryDirectory() as td:
+            telem = pathlib.Path(td) / "telem.jsonl"
+            with self.assertRaises(ValueError):
+                LoopbackDecodingProxy("https://example.com", {}, telem)
+            with self.assertRaises(ValueError):
+                LoopbackDecodingProxy("http://192.168.1.5:11434", {}, telem)
+            telem.write_text(
+                json.dumps({
+                    "status": 200,
+                    "elapsed_seconds": 0.5,
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 40, "total_tokens": 140, "prompt_tokens_details": {"cached_tokens": 50}},
+                    "reasoning_chars": 120,
+                    "content_chars": 30,
+                    "tool_call_count": 1,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            agg = summarize_telemetry_jsonl(telem)
+            self.assertEqual(agg["calls"], 1)
+            self.assertEqual(agg["prompt_tokens"], 100)
+            self.assertEqual(agg["completion_tokens"], 40)
+            self.assertEqual(agg["cached_tokens"], 50)
+            self.assertEqual(agg["tool_calls"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
