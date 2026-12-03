@@ -4,8 +4,8 @@ Structured per `MODEL-SYLLABUS.md` §5.
 
 ## 1. What was implemented
 
-- **Branch:** `feat/mala01-adaptive-lab` (branched from `main` @ `78296a8`, `v0.10.0`; not pushed or merged).
-- **Nim authority kernel (`src/`):** **Unchanged** (0 lines modified).
+- **Branch / Release:** `feat/mala01-adaptive-lab` (branched from `main` @ `78296a8`, `v0.10.0`), merged and released as `v0.11.0` per explicit operator instruction.
+- **Nim authority kernel (`src/`):** Behavior unchanged (only release version constants bumped `0.10.0` → `0.11.0` in `src/malyutka.nim` and `src/malyutka/mcp.nim` for the operator-requested release).
 - **Frozen MALA-01 v0.1.0 baseline (SHA-256 verified):**
   - `spec/SPEC-012-adaptive-learning.md` (indexed in `spec/README.md`)
   - `lab/README.md`, `lab/profile.example.json`, `lab/mala01/{__init__.py,runner.py,tasks.py}`, `lab/tests/test_pilot.py`

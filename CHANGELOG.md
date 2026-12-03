@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.11.0 — external adaptive learning laboratory (MALA-01 v0.1.0, M0–M11)
+
+Added the operator-run external adaptive learning laboratory (`lab/`) and frozen pilot specification (`spec/SPEC-012-adaptive-learning.md`) from the `Malyutka-Adaptive-Research-Handoff` package without modifying the Nim authority pipeline, policy kernel, journal, latch, or sandbox:
+
+- **Frozen MALA-01 v0.1.0 pilot (`spec/SPEC-012-adaptive-learning.md`, `lab/mala01/`):**
+  - Unpacked and SHA-256 verified baseline runner (`mala01/runner.py`), deterministic 4-family task fixtures (`clamp`, `parser`, `aggregate`, `dependency`), independent fail-closed bubblewrap verifier, operator profile template, and 12 frozen pilot unit tests (`lab/tests/test_pilot.py`).
+- **M0 provenance & evidence ledger (`lab/evidence/`):**
+  - Added verbatim handoff documents (`MODEL-SYLLABUS.md`, `BIBLIOGRAPHY.md`, `BIBLIOGRAPHY.tsv`, `SHA256SUMS`, `MALA-01-v0.1.0.SHA256SUMS`) and `evidence/ledger.py` validating all 81 bibliography entries, SHA-256 digests, and epistemic guardrails (`PROVENANCE.json`, `EVIDENCE-LEDGER.md`).
+- **M1 live baseline certification (`lab/evidence/M1-LIVE-CERTIFICATION.md`):**
+  - Certified end-to-end `./malyutka` + `bwrap` + local Ollama (`127.0.0.1:11434`) integration with 0 infrastructure errors across live smoke (`nemotron-3-nano:4b-bf16`) and 4-family (`qwen3.5:9b`, 4/4 operational passes) runs.
+- **M2–M11 modular research laboratory (`lab/experience/`, `lab/evaluation/`, `lab/training/`, `lab/interventions/`, `lab/registry/`):**
+  - Append-only `experience/1` sidecar, privileged-feedback chronology/leakage guards, and symlink-safe workspace replay snapshots.
+  - Failure taxonomy, empirical reach, task-clustered paired permutation & cluster bootstrap CI, non-inferiority gate, break-even economics, and SHA-256 sealed holdout manifests.
+  - OPSD objective (Zhao et al., ICML 2026 Eq. 6–9 + pointwise $f$-divergence clipping with analytical detached-teacher gradients), SDPO turn-local hindsight arms, and OPD vocabulary-alignment / counterfactual intervention estimators.
+  - WSP declarative allowlisted tensor-edit validator & bit-exact rollback, narrow deterministic reference operators with gated ablation modes, HyperThink immutable-base task-scoped adapter sessions, M10 destination selector, and workspace-disjoint immutable candidate registry with operator-only promotion gate.
+- **Tests:** 30 unit/negative/boundary tests in `lab/tests/` alongside all 11 Nim test suites.
+
 ## 0.10.0 — provider retry, trajectory export, lock-file GC & AppArmor profile
 
 Delivered P2 backlog items (`todo/P2-provider-retry.md`, `todo/P2-trajectories.md`) and operational housekeeping:
