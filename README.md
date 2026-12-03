@@ -66,7 +66,7 @@ with its AppArmor restriction active (see the table).
 | Evidence | Status |
 |---|---|
 | Offline suites: all 11 Nim unit/invariant/adversarial/latch/session/compaction/process/skills/MCP/web suites + 87 CLI integration + 25 certifier self-tests + 42 Rust TUI tests + 30 external adaptive lab (`lab/`) tests | pass on Nim 2.2.12, Python 3.10, and Rust stable locally (**v0.11.0**); Nim 1.6.14 + 2.2.x + Rust TUI matrices run in CI |
-| External adaptive learning lab (`SPEC-012`, `lab/`, MALA-01 v0.1.0) | **M0/M1 live-certified** ([report](lab/MILESTONE-REPORT.md), [certification](lab/evidence/M1-LIVE-CERTIFICATION.md)): GPU 4-model matrix (`qwen3.5:9b-vram-fit`, `gemma4:12b-it-qat`, `qwen3.8:27b`, `nemotron-3.5-lightning:475k`) 16/16 functional, 15/16 operational (1 provider XML HTTP 500 cleanly failed closed); M2–M11 modules unit-tested (30/30 pass) |
+| External adaptive learning lab (`SPEC-012`, `lab/`, MALA-01 v0.1.0) | **M0/M1 live-certified** ([report](lab/MILESTONE-REPORT.md), [certification](lab/evidence/M1-LIVE-CERTIFICATION.md)): 69 live episodes on Ollama + `bwrap` (large GPU matrix 15/16 op.; small 16-ep scaling curve `qwen3.5:0.8b` 0/16 → `2b` 6/16 op. / 12/16 func. → `4b` 16/16); isolated PyTorch CUDA 12.8 venv verified; M2–M11 unit-tested (30/30 pass) |
 | Native Nim 2.x build and tests | pass on CI (Nim 2.2.x, ubuntu-24.04, unprivileged runner) |
 | Nim 2.2.4 semantic check (`nim check`) | 0 diagnostics in Malyutka sources |
 | Live Ollama tool calling on a real host (qwen3.5:27b): single + multi-call, sandboxed shell, model-issued escape attempt, live SIGKILL + restart | **certified**: [record](docs/certification/M1.2-calisota-20261007.md) (Ubuntu 22.04, Nim 2.2.12, bwrap 0.6.1) |

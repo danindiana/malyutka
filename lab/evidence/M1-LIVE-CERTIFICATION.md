@@ -12,6 +12,7 @@
 - **`nimble test`:** `PASS` — all 11 Nim test suites (`test_core`, `test_invariants`, `test_adversarial`, `test_m2`, `test_sessions`, `test_compact`, `test_process`, `test_skills`, `test_mcp`, `test_web`, `test_latch`) passed
 - **`lab/tests/`:** `PASS` — 30/30 tests (12 frozen MALA-01 pilot tests + 18 M0–M11 tests)
 - **Local provider:** Ollama `0.40.18` on loopback `http://127.0.0.1:11434` (`local_no_forwarding: true`)
+- **Isolated GPU training venv:** `$HOME/mala-venvs/lab-gpu` (outside repo; Python `3.12.16`, `torch 2.11.0+cu128`, `transformers 5.25.1`, `peft 0.22.0`, `accelerate 1.16.0`, `datasets 5.2.0`, `safetensors 0.8.0`, `scipy 1.18.1`; `torch.cuda.is_available() == True` on both GPUs; `lab/tests/` `30/30` pass under venv)
 - **Hardware / GPU status:**
   - **Pre-reboot (Runs A–B):** `nvidia-smi` returned `Failed to initialize NVML: Driver/library version mismatch` (`NVRM 580.178.04` vs `NVML 580.196`), forcing `100% CPU` execution.
   - **Post-reboot (Runs C1–C4):** `nvidia-smi` healthy on Driver `580.196.07` (CUDA `13.0`) with dual GPUs:
@@ -89,7 +90,40 @@ All live outputs were written outside the repository and agent workspace under `
 | `aggregate-101` | `9M14-e6165ecb` | 5 / 1 / 0 / 0 | 6 | 909 | 22.02 | 0.39 | 24/24 | `pass` (`PASS`) |
 | `dependency-101` | `9M14-6a0f89a6` | 11 / 4 / 0 / 0 | 16 | 1518 | 43.06 | 0.39 | 24/24 | `pass` (`PASS`) |
 
-## 3. Earlier Pre-Reboot CPU Runs (Retained Historical Baseline)
+## 3. Live Execution Results — Full 16-Episode Small-Model Scaling Matrix (Runs D1–D3)
+
+Following `MODEL-SYLLABUS.md` §2 (`--seed 101 --seed 102 --repeats 2` across all 4 families = 16 episodes per model, 8 unique tasks × 2 repeats, 48 episodes total), executed on `100% GPU` (`$HOME/mala-runs/m1-gpu-16ep-small-batch-20261202-215221.json`).
+
+### Cross-Scale Summary (`qwen3.5:0.8b` / `2b` / `4b`, 48 GPU Episodes)
+
+| Run | Model | Quant / Arch | Digest (`ollama:sha256:`) | `ollama ps` (Size) | Evaluable | Op. Pass | Func. Pass | Infra Err | All-Attempt Rate | Evaluable Rate | 2-Rep Empirical Reach (8 tasks) | Agent Wall (s) | Est. Tokens† |
+|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| D1 | `qwen3.5:0.8b` | `Q8_0` (752M `qwen35`) | `de63045f2975...` | `100% GPU` (6.3 GB) | 14/16 | 0/16 | 1/16 | 2 | `0.000` | `0.000` | 0/8 (`0.000`) | 123.02 | 19581 |
+| D2 | `qwen3.5:2b` | `Q8_0` (1.9B `qwen35`) | `0689d44085e0...` | `100% GPU` (14 GB) | 16/16 | 6/16 | 12/16 | 0 | `0.375` | `0.375` | 5/8 (`0.625`) | 153.20 | 16087 |
+| D3 | `qwen3.5:4b` | `Q4_K_M` (4.2B `qwen35`) | `d8b0f5e9760c...` | `100% GPU` (11 GB) | 16/16 | 16/16 | 16/16 | 0 | `1.000` | `1.000` | 8/8 (`1.000`) | 132.50 | 10704 |
+
+### Failure Taxonomy & Family Breakdown (Runs D1–D3)
+
+| Model | `clamp` (op/func) | `parser` (op/func) | `aggregate` (op/func) | `dependency` (op/func) | Failure Taxonomy Counts |
+|---|---|---|---|---|---|
+| `qwen3.5:0.8b` | 0/4 (0/4) | 0/4 (1/4) | 0/4 (0/4) | 0/4 (0/4) | `step_budget_or_repeat_halt`: 12, `oracle_mismatch`: 2, `infrastructure_error`: 2 |
+| `qwen3.5:2b` | 0/4 (1/4) | 3/4 (4/4) | 2/4 (3/4) | 1/4 (4/4) | `operational_pass`: 6, **`step_budget_or_repeat_halt_correct_patch`: 6**, `step_budget_or_repeat_halt`: 2, `oracle_mismatch`: 2 |
+| `qwen3.5:4b` | 4/4 (4/4) | 4/4 (4/4) | 4/4 (4/4) | 4/4 (4/4) | `operational_pass`: 16 |
+
+### Exploratory Task-Clustered Scaling Contrasts (8 tasks, exact sign-flip permutation, 5000 cluster bootstrap draws)
+
+*(Development pilot only — not confirmatory inference.)*
+
+| Contrast | Mean Diff (Op. Pass) | Exact 2-Sided `p` | 95% Cluster Bootstrap CI |
+|---|---:|---:|---|
+| `qwen3.5:0.8b` → `qwen3.5:2b` | `+0.375` | `0.0625` | `[+0.1875, +0.6250]` |
+| `qwen3.5:2b` → `qwen3.5:4b` | `+0.625` | `0.0156` | `[+0.3750, +0.8125]` |
+| `qwen3.5:0.8b` → `qwen3.5:4b` | `+1.000` | `0.0078` | `[+1.0000, +1.0000]` |
+
+- **Key M1/M2 diagnostic finding (`qwen3.5:2b`):** Half of `qwen3.5:2b`'s functionally solved episodes (**6 of 12**, including 3/4 `dependency` episodes) failed operationally solely because the model continued looping into the repeat-limit/step-budget halt *after* writing a 24/24-passing patch (`step_budget_or_repeat_halt_correct_patch`). Consequently, `qwen3.5:4b` achieved `16/16` operational passes with *lower* wall time (`132.5s` vs `153.2s`) and *fewer* estimated transcript tokens (`10,704` vs `16,087`) than `2b`.
+- **Key negative finding (`qwen3.5:0.8b`):** Both infrastructure errors (`clamp-102` r1 `9M14-bc860bc8` and `parser-101` r0 `9M14-683819e1`) were the exact same Ollama HTTP 500 malformed XML tool-call error (`element <function> closed by </parameter>`) seen on `qwen3.5:9b-vram-fit`, confirming a cross-scale Qwen3.5 XML tool-call formatting failure mode cleanly excluded by MALA-01 + `experience/1`.
+
+## 4. Earlier Pre-Reboot CPU Runs (Retained Historical Baseline)
 
 ### Run A — Single-family smoke test (`nemotron-3-nano:4b-bf16`, `100% CPU`)
 
@@ -115,12 +149,14 @@ All live outputs were written outside the repository and agent workspace under `
 
 *(Note: A pre-reboot CPU run of `qwen3.5:9b-vram-fit` in `$HOME/mala-runs/m1-4fam-qwen3.5_9b-vram-fit-20261202-210752` also completed 4/4 operational passes before the reboot; it is superseded by the GPU-verified Run C1 above.)*
 
-## 4. M3 Sidecar Ingestion Check
+## 5. M3 Sidecar Ingestion Check
 
-- **GPU Matrix (Runs C1–C4):** All 16 episodes were ingested into append-only `experience/1` JSONL sidecars (`token_capture_mode: "unavailable_from_cli"`, `split: "dev"`): **15 eligible** (`eligible_evaluable_trace`) and **1 ineligible** (`qwen3.5:9b-vram-fit` `parser-101`, `ineligible:infrastructure_error`), all passing strict schema validation.
+- **Small-Model 16-Episode Matrix (Runs D1–D3):** All 48 episodes were ingested into append-only `experience/1` JSONL sidecars (`split: "dev"`): `qwen3.5:0.8b` (14 eligible / 2 ineligible `infrastructure_error`), `qwen3.5:2b` (16/16 eligible), `qwen3.5:4b` (16/16 eligible).
+- **Large-Model GPU Matrix (Runs C1–C4):** All 16 episodes were ingested into append-only `experience/1` JSONL sidecars (`token_capture_mode: "unavailable_from_cli"`, `split: "dev"`): **15 eligible** (`eligible_evaluable_trace`) and **1 ineligible** (`qwen3.5:9b-vram-fit` `parser-101`, `ineligible:infrastructure_error`), all passing strict schema validation.
 - **Pre-reboot CPU Runs (Runs A–B):** All 5 episodes (1 `nemotron-3-nano:4b-bf16` + 4 `qwen3.5:9b`) were likewise ingested and validated.
+- **Total live episodes captured & validated:** **69** (`66` training-eligible `dev` traces, `3` cleanly excluded `infrastructure_error` traces).
 
-## 5. Scope & Limitations
+## 6. Scope & Limitations
 
-- All 4 GPU-verified models (`qwen3.5:9b-vram-fit`, `gemma4:12b-it-qat`, `qwen3.8:27b`, `nemotron-3.5-lightning:475k`) were evaluated at a single seed (`101`, `repeats=1`, 4 tasks each = 16 episodes). Because these 9B–33B models are near ceiling on the seed-101 pilot tasks (15/15 evaluable operational passes), harder task seeds/repeats or smaller models (`qwen3.5:0.8b`/`2b`/`4b`) are needed before measuring learning deltas in M4–M10.
-- Pilot tasks are public synthetic fixtures and do not establish general coding transfer or confirmatory significance.
+- `qwen3.5:0.8b` (`0/16` op. pass) and `qwen3.5:2b` (`6/16` op. pass, `12/16` func. pass) establish clear, non-ceiling development baselines below the `qwen3.5:4b` (`16/16`) and 9B–33B (`15/16`) controls.
+- Pilot tasks are public synthetic fixtures (8 unique tasks across seeds 101–102) and do not establish general coding transfer or confirmatory significance; independent tasks and a sealed holdout split must be created before any M4–M11 adaptation claims.
