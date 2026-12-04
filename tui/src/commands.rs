@@ -22,13 +22,17 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "/websetup",
         "start a local SearXNG (docker) so web_search works, no key",
     ),
+    (
+        "/netrepair",
+        "run host netrepaird verb (default: diag; e.g. /netrepair help)",
+    ),
     ("/mcp", "MCP servers seen in this session"),
     ("/ps", "background processes started by the agent"),
     ("/mandates", "list commitment-latch mandates (read-only)"),
     ("/personality", "concise|teacher|kawaii|terse-ops"),
     (
         "/tools",
-        "toggle files|shell|memory|process|skills|mcp|web tools",
+        "toggle files|shell|memory|process|skills|mcp|web|netrepair tools",
     ),
     ("/skin", "open the skin selector, or /skin <name>"),
     ("/skins", "open the skin selector"),

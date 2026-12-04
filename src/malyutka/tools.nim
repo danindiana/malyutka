@@ -4,7 +4,7 @@
 ## the model (removing a capability removes it from the model's context).
 
 import std/[json, tables]
-import ./[types, sandbox, filetools, memory, latch, process, skills, mcp, web, policy]
+import ./[types, sandbox, filetools, memory, latch, process, skills, mcp, web, policy, netrepair]
 export filetools.ToolProc
 
 type
@@ -35,11 +35,14 @@ proc shellSpec(cfg: AgentConfig): ToolSpec =
   ## host the worst case is unbounded (B4).
   let realm = if cfg.unconfinedHost: erHost else: erSandbox
   let ceiling = if realm == erSandbox: b2BroadWorkspace else: b4Privileged
+  let nrDir = netrepairSandboxDir(cfg)
   ToolSpec(
     capability: Capability(name: "shell", realm: realm, maxEffect: ceiling),
     description: (if realm == erSandbox:
       "Run a shell command in the workspace. Sandboxed: the filesystem outside " &
-      "the workspace is read-only and there is no network access."
+      "the workspace is read-only and there is no network access." &
+      (if nrDir.len > 0: " Host network repair socket is mounted read-only at " &
+        resolveNetrepairSock(cfg.netrepairSock) & "." else: "")
       else: "Run a shell command on the host in the workspace directory."),
     parameters: %*{"type": "object", "properties": {"command": {"type": "string"}},
                    "required": ["command"]},
@@ -60,7 +63,8 @@ proc shellSpec(cfg: AgentConfig): ToolSpec =
         let ws = openWorkspace(cfg.cwd)
         defer: ws.close()
         let (argv, extra) = sandboxCommand(exe, ws.path, cmd, cfg.scopeActive, cfg.unitPrefix,
-                                           "sh", cfg.limitMemoryMb, cfg.limitPids)
+                                           "sh", cfg.limitMemoryMb, cfg.limitPids,
+                                           netrepairDir = netrepairSandboxDir(cfg))
         r = runBounded(argv, cfg.shellTimeoutSec, cfg.maxOutputBytes, ws.path,
                        keepFd = ws.fd, extraEnv = extra)
       of erHost:
@@ -126,6 +130,39 @@ proc webSearchSpec(state: WebState; cfg: AgentConfig): ToolSpec =
       "limit": {"type": "integer", "description": "1-20, default 5"}}, "required": ["query"]},
     effectOf: proc(args: JsonNode): EffectClass = b3External,
     run: proc(args: JsonNode; cfg: AgentConfig): ToolResult = runWebSearch(state, args, cfg))
+
+proc netRepairSpec(): ToolSpec =
+  var verbEnum = newJArray()
+  for v in NetrepairAllVerbs: verbEnum.add %v
+  ToolSpec(
+    capability: Capability(name: "net_repair", realm: erInProcess, maxEffect: b3External),
+    description: "Diagnose and repair host networking via the host netrepaird Unix socket " &
+      "(fixed verbs, no arguments, no firewall/SSH/config access). " &
+      "Run 'diag' first (read-only, always allowed). Repair verbs, least disruptive first: " &
+      "flush-dns, restart-resolved, dhcp-renew, nm-reconnect, restore-lan, " &
+      "restart-networkmanager, nic-bounce. Repair verbs ask for operator approval, are " &
+      "refused while gateway+internet+DNS all work, and are rate-limited to 1 per 60s.",
+    parameters: %*{
+      "type": "object",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "enum": verbEnum,
+          "description": "Fixed verb to send to netrepaird (no arguments)."
+        }
+      },
+      "required": ["verb"],
+      "additionalProperties": false
+    },
+    effectOf: effectOfNetrepair,
+    run: runNetRepair)
+
+proc registerNetrepair(reg: var ToolRegistry; cfg: AgentConfig) =
+  let (ok, detail) = probeNetrepair(cfg.netrepairSock)
+  if not ok:
+    mcpEventQueue.add (kind: "netrepair.unavailable", payload: %*{"reason": detail})
+    return
+  reg["net_repair"] = netRepairSpec()
 
 proc registerWeb(reg: var ToolRegistry; cfg: AgentConfig) =
   let (ok, detail) = probeWebHelper(cfg.unconfinedHost)
@@ -205,6 +242,7 @@ proc toolsFor*(cfg: AgentConfig): ToolRegistry =
       shutdown: proc(): int = shutdown(mgr))
   if cfg.allowMcp and cfg.stateDir.len > 0: registerMcp(result, cfg)
   if cfg.allowWeb: registerWeb(result, cfg)
+  if cfg.allowNetrepair: registerNetrepair(result, cfg)
   if cfg.allowMemory and cfg.stateDir.len > 0:
     result["memory"] = fileSpec("memory",
       "Persistent notes that survive across sessions (max 8 KiB). " &

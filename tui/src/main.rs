@@ -28,6 +28,9 @@ USAGE: malyutka-tui [OPTIONS]
   --skills                enable skills_list / skill_view / skill_save (save asks)
   --web / --no-web        web_fetch + web_search (default ON in the TUI; every call asks; needs malyutka_web + libssl;
                           /websetup starts a local SearXNG so search needs no key)
+  --allow-netrepair / --no-netrepair
+                          enable host network repair via netrepaird Unix socket (default ON when /run/netrepair/netrepair.sock exists;
+                          diag/help read-only, repair verbs ask)
   --mcp                   connect the MCP servers in <state>/mcp.json (sandboxed, every call asks)
   --allow-process         enable the background process tool (sandboxed, max 4)
   --allow-memory          enable the memory tool and inject memory.md
@@ -48,6 +51,7 @@ fn parse_args() -> Result<(Config, String), String> {
         allow_skills: false,
         allow_mcp: false,
         allow_web: true, // every web call still asks; --no-web turns the tools off
+        allow_netrepair: std::path::Path::new("/run/netrepair/netrepair.sock").exists(),
         personality: String::new(),
         context_window: None,
         compress_next: false,
@@ -76,6 +80,8 @@ fn parse_args() -> Result<(Config, String), String> {
             "--mcp" => cfg.allow_mcp = true,
             "--web" => cfg.allow_web = true,
             "--no-web" => cfg.allow_web = false,
+            "--allow-netrepair" | "--netrepair" => cfg.allow_netrepair = true,
+            "--no-netrepair" => cfg.allow_netrepair = false,
             "--personality" => cfg.personality = val("--personality")?,
             "--context-window" => {
                 cfg.context_window = Some(
@@ -106,7 +112,7 @@ fn doctor_info(bin: &str) -> Vec<(String, String)> {
         .lines()
         .filter_map(|l| l.split_once(':'))
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        .filter(|(k, _)| matches!(k.as_str(), "malyutka" | "sandbox" | "journal"))
+        .filter(|(k, _)| matches!(k.as_str(), "malyutka" | "sandbox" | "netrepair" | "journal"))
         .map(|(k, v)| {
             (
                 if k == "malyutka" {
@@ -224,6 +230,11 @@ fn run_command(app: &mut App, line: &str, tx: &Sender<Msg>) {
             app.note("starting a local SearXNG with docker (first run pulls the image; this can take a minute)...");
             runner::background_notes(&app.cfg.bin, &["web-setup"], tx.clone());
         }
+        "/netrepair" => {
+            let verb = if arg.is_empty() { "diag" } else { arg };
+            app.note(format!("netrepair {verb}..."));
+            runner::background_notes(&app.cfg.bin, &["netrepair", verb], tx.clone());
+        }
         "/mcp" => {
             if app.mcp.is_empty() {
                 app.note("no MCP servers connected in this session (enable with /tools mcp; config: <state>/mcp.json)");
@@ -300,17 +311,19 @@ fn run_command(app: &mut App, line: &str, tx: &Sender<Msg>) {
                 "skills" => app.cfg.allow_skills = !app.cfg.allow_skills,
                 "mcp" => app.cfg.allow_mcp = !app.cfg.allow_mcp,
                 "web" => app.cfg.allow_web = !app.cfg.allow_web,
+                "netrepair" => app.cfg.allow_netrepair = !app.cfg.allow_netrepair,
                 _ => {}
             }
             app.note(format!(
-                "tools: files={} shell={} memory={} process={} skills={} mcp={} web={}   (toggle: /tools files|shell|memory|process|skills|mcp|web)",
+                "tools: files={} shell={} memory={} process={} skills={} mcp={} web={} netrepair={}   (toggle: /tools files|shell|memory|process|skills|mcp|web|netrepair)",
                 app.cfg.allow_files,
                 app.cfg.allow_shell,
                 app.cfg.allow_memory,
                 app.cfg.allow_process,
                 app.cfg.allow_skills,
                 app.cfg.allow_mcp,
-                app.cfg.allow_web
+                app.cfg.allow_web,
+                app.cfg.allow_netrepair
             ));
         }
         "/model" | "/models" if arg.is_empty() => open_picker(app),
@@ -417,11 +430,7 @@ fn open_picker(app: &mut App) {
                 .iter()
                 .position(|m| m.name == app.cfg.model)
                 .unwrap_or(0);
-            app.picker = Some(Picker {
-                models,
-                filter: String::new(),
-                sel,
-            });
+            app.picker = Some(Picker::new(models, sel));
         }
         Err(e) => app.items.push(Item::Err(e)),
     }
@@ -433,9 +442,14 @@ fn skin_key(app: &mut App, k: KeyEvent) {
         return;
     };
     let n = p.skins.len();
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     match k.code {
-        KeyCode::Up => p.sel = (p.sel + n - 1) % n,
-        KeyCode::Down => p.sel = (p.sel + 1) % n,
+        KeyCode::Up | KeyCode::BackTab => p.sel = (p.sel + n - 1) % n,
+        KeyCode::Down | KeyCode::Tab => p.sel = (p.sel + 1) % n,
+        KeyCode::Char('p' | 'k') if ctrl => p.sel = (p.sel + n - 1) % n,
+        KeyCode::Char('n' | 'j') if ctrl => p.sel = (p.sel + 1) % n,
+        KeyCode::PageUp => p.sel = p.sel.saturating_sub(5),
+        KeyCode::PageDown => p.sel = (p.sel + 5).min(n - 1),
         KeyCode::Home => p.sel = 0,
         KeyCode::End => p.sel = n - 1,
         KeyCode::Esc => {
@@ -444,7 +458,7 @@ fn skin_key(app: &mut App, k: KeyEvent) {
             app.skin = orig;
             return;
         }
-        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::Char('c') if ctrl => {
             let orig = p.orig.clone();
             app.skin_pick = None;
             app.skin = orig;
@@ -464,20 +478,30 @@ fn skin_key(app: &mut App, k: KeyEvent) {
 fn pick_key(app: &mut App, k: KeyEvent) {
     let Some(p) = app.picker.as_mut() else { return };
     let n = p.visible().len();
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = k.modifiers.contains(KeyModifiers::ALT);
     match k.code {
         KeyCode::Esc => app.picker = None,
-        KeyCode::Up => p.sel = p.sel.saturating_sub(1),
-        KeyCode::Down => p.sel = (p.sel + 1).min(n.saturating_sub(1)),
+        KeyCode::Char('c') if ctrl => app.picker = None,
+        KeyCode::Up | KeyCode::BackTab => p.move_up(n),
+        KeyCode::Down | KeyCode::Tab => p.move_down(n),
+        KeyCode::Char('p' | 'k') if ctrl => p.move_up(n),
+        KeyCode::Char('n' | 'j') if ctrl => p.move_down(n),
         KeyCode::PageUp => p.sel = p.sel.saturating_sub(10),
-        KeyCode::PageDown => p.sel = (p.sel + 10).min(n.saturating_sub(1)),
+        KeyCode::PageDown if n > 0 => p.sel = (p.sel + 10).min(n - 1),
+        KeyCode::Home => p.sel = 0,
+        KeyCode::End if n > 0 => p.sel = n - 1,
+        KeyCode::Char('u') if ctrl => {
+            p.filter.clear();
+            p.reset_filter_selection();
+        }
         KeyCode::Backspace => {
             p.filter.pop();
-            p.sel = 0;
+            p.reset_filter_selection();
         }
-        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => app.picker = None,
-        KeyCode::Char(c) => {
+        KeyCode::Char(c) if !ctrl && !alt => {
             p.filter.push(c);
-            p.sel = 0;
+            p.reset_filter_selection();
         }
         KeyCode::Enter => {
             let name = p.visible().get(p.sel).map(|m| m.name.clone());
@@ -533,7 +557,7 @@ fn submit(app: &mut App, tx: &Sender<Msg>) {
 }
 
 fn on_key(app: &mut App, k: KeyEvent, tx: &Sender<Msg>) {
-    if k.kind != KeyEventKind::Press {
+    if k.kind == KeyEventKind::Release {
         return;
     }
     if app.approval.is_some() {
@@ -707,5 +731,165 @@ fn main() {
     println!("Goodbye! ☤");
     if !app.run_id.is_empty() {
         println!("Last run: {}", app.run_id);
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use crate::ollama::Model;
+    use crossterm::event::KeyEventState;
+
+    fn test_app_with_picker(names: &[&str]) -> App {
+        let mut a = App::new(
+            Config {
+                bin: "malyutka".into(),
+                provider: String::new(),
+                model: String::new(),
+                base_url: String::new(),
+                allow_shell: false,
+                allow_files: false,
+                allow_memory: false,
+                allow_process: false,
+                allow_skills: false,
+                allow_mcp: false,
+                allow_web: false,
+                allow_netrepair: false,
+                personality: String::new(),
+                context_window: None,
+                compress_next: false,
+                verbose: false,
+                statusbar: true,
+            },
+            Skin::by_name("default").unwrap(),
+            vec![],
+        );
+        let models = names
+            .iter()
+            .map(|n| Model {
+                name: (*n).into(),
+                params: "7B".into(),
+                size_gb: 4.0,
+            })
+            .collect();
+        a.picker = Some(Picker::new(models, 0));
+        a
+    }
+
+    fn key(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> KeyEvent {
+        KeyEvent {
+            code,
+            modifiers,
+            kind,
+            state: KeyEventState::NONE,
+        }
+    }
+
+    #[test]
+    fn model_picker_arrows_repeat_wrap_and_ctrl_nav() {
+        let (tx, _rx) = mpsc::channel();
+        let mut a = test_app_with_picker(&["a", "b", "c", "d"]);
+
+        // Down press moves 0 -> 1
+        on_key(
+            &mut a,
+            key(KeyCode::Down, KeyModifiers::NONE, KeyEventKind::Press),
+            &tx,
+        );
+        assert_eq!(a.picker.as_ref().unwrap().sel, 1);
+
+        // Down repeat moves 1 -> 2 (must not be dropped)
+        on_key(
+            &mut a,
+            key(KeyCode::Down, KeyModifiers::NONE, KeyEventKind::Repeat),
+            &tx,
+        );
+        assert_eq!(a.picker.as_ref().unwrap().sel, 2);
+
+        // Release is ignored
+        on_key(
+            &mut a,
+            key(KeyCode::Down, KeyModifiers::NONE, KeyEventKind::Release),
+            &tx,
+        );
+        assert_eq!(a.picker.as_ref().unwrap().sel, 2);
+
+        // End jumps to last, Down wraps to 0, Up wraps to last
+        on_key(
+            &mut a,
+            key(KeyCode::End, KeyModifiers::NONE, KeyEventKind::Press),
+            &tx,
+        );
+        assert_eq!(a.picker.as_ref().unwrap().sel, 3);
+        on_key(
+            &mut a,
+            key(KeyCode::Down, KeyModifiers::NONE, KeyEventKind::Press),
+            &tx,
+        );
+        assert_eq!(a.picker.as_ref().unwrap().sel, 0);
+        on_key(
+            &mut a,
+            key(KeyCode::Up, KeyModifiers::NONE, KeyEventKind::Press),
+            &tx,
+        );
+        assert_eq!(a.picker.as_ref().unwrap().sel, 3);
+        on_key(
+            &mut a,
+            key(KeyCode::Home, KeyModifiers::NONE, KeyEventKind::Press),
+            &tx,
+        );
+        assert_eq!(a.picker.as_ref().unwrap().sel, 0);
+
+        // Ctrl+N / Ctrl+P navigate without polluting filter
+        on_key(
+            &mut a,
+            key(
+                KeyCode::Char('n'),
+                KeyModifiers::CONTROL,
+                KeyEventKind::Press,
+            ),
+            &tx,
+        );
+        assert_eq!(a.picker.as_ref().unwrap().sel, 1);
+        assert!(a.picker.as_ref().unwrap().filter.is_empty());
+        on_key(
+            &mut a,
+            key(
+                KeyCode::Char('p'),
+                KeyModifiers::CONTROL,
+                KeyEventKind::Press,
+            ),
+            &tx,
+        );
+        assert_eq!(a.picker.as_ref().unwrap().sel, 0);
+        assert!(a.picker.as_ref().unwrap().filter.is_empty());
+
+        // Plain char filters, Ctrl+U clears
+        on_key(
+            &mut a,
+            key(KeyCode::Char('c'), KeyModifiers::NONE, KeyEventKind::Press),
+            &tx,
+        );
+        assert_eq!(a.picker.as_ref().unwrap().filter, "c");
+        assert_eq!(a.picker.as_ref().unwrap().visible().len(), 1);
+        on_key(
+            &mut a,
+            key(
+                KeyCode::Char('u'),
+                KeyModifiers::CONTROL,
+                KeyEventKind::Press,
+            ),
+            &tx,
+        );
+        assert!(a.picker.as_ref().unwrap().filter.is_empty());
+        assert_eq!(a.picker.as_ref().unwrap().visible().len(), 4);
+
+        // Esc closes picker
+        on_key(
+            &mut a,
+            key(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Press),
+            &tx,
+        );
+        assert!(a.picker.is_none());
     }
 }

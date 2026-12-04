@@ -93,7 +93,7 @@ fn draw_picker(f: &mut Frame, app: &App, p: &crate::app::Picker, area: Rect) {
     let s = &app.skin;
     let vis = p.visible();
     let w = area.width.min(76);
-    let h = (vis.len().min(14) as u16 + 4).min(area.height);
+    let h = (vis.len().clamp(1, 14) as u16 + 4).min(area.height);
     let r = Rect::new(
         area.x + (area.width - w) / 2,
         area.y + (area.height - h) / 2,
@@ -101,47 +101,98 @@ fn draw_picker(f: &mut Frame, app: &App, p: &crate::app::Picker, area: Rect) {
         h,
     );
     f.render_widget(Clear, r);
+    let sel = p.sel.min(vis.len().saturating_sub(1));
+    let pos = if vis.is_empty() {
+        "0/0".to_string()
+    } else {
+        format!("{}/{}", sel + 1, vis.len())
+    };
     let block = Block::bordered()
         .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(Style::default().fg(s.border))
         .title(Span::styled(
-            " Select model · ollama ",
+            format!(" Select model · ollama ({pos}) "),
             Style::default().fg(s.title).add_modifier(Modifier::BOLD),
         ))
         .style(Style::default().bg(s.bg));
     let inner = block.inner(r);
     f.render_widget(block, r);
     let rows = inner.height.saturating_sub(2) as usize;
-    let sel = p.sel.min(vis.len().saturating_sub(1));
-    let top = sel.saturating_sub(rows.saturating_sub(1));
+    let mut top = p.top.get().min(vis.len().saturating_sub(rows));
+    if rows > 0 {
+        if sel < top {
+            top = sel;
+        } else if sel >= top + rows {
+            top = sel + 1 - rows;
+        }
+    } else {
+        top = 0;
+    }
+    p.top.set(top);
+    let filter_prefix = "filter ❯ ";
     let mut lines = vec![Line::from(vec![
-        Span::styled("filter ❯ ", Style::default().fg(s.accent)),
+        Span::styled(filter_prefix, Style::default().fg(s.accent)),
         Span::styled(p.filter.clone(), Style::default().fg(s.prompt)),
     ])];
+    let iw = inner.width as usize;
+    let name_w = iw.saturating_sub(18);
     for (i, m) in vis.iter().enumerate().skip(top).take(rows) {
-        let bg = if i == sel { s.menu_sel } else { s.bg };
+        let is_sel = i == sel;
+        let bg = if is_sel { s.menu_sel } else { s.bg };
+        let ptr = if is_sel { "▸" } else { " " };
         let cur = if m.name == app.cfg.model { "●" } else { " " };
-        let name_w = (inner.width as usize).saturating_sub(18);
-        lines.push(Line::from(vec![
-            Span::styled(format!(" {cur} "), Style::default().fg(s.ok).bg(bg)),
-            Span::styled(
-                format!("{:<w$}", transcript::trunc(&m.name, name_w), w = name_w),
-                Style::default().fg(s.text).bg(bg),
-            ),
-            Span::styled(
-                format!("{:>6} {:>5.1}G", m.params, m.size_gb),
-                Style::default().fg(s.dim).bg(bg),
-            ),
-        ]));
+        let name_style = if is_sel {
+            Style::default()
+                .fg(s.title)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(s.text).bg(bg)
+        };
+        let meta_style = if is_sel {
+            Style::default().fg(s.text).bg(bg)
+        } else {
+            Style::default().fg(s.dim).bg(bg)
+        };
+        lines.push(
+            Line::from(vec![
+                Span::styled(
+                    format!(" {ptr}"),
+                    Style::default()
+                        .fg(s.accent)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("{cur} "), Style::default().fg(s.ok).bg(bg)),
+                Span::styled(
+                    format!("{:<w$}", transcript::trunc(&m.name, name_w), w = name_w),
+                    name_style,
+                ),
+                Span::styled(format!("{:>6} {:>5.1}G ", m.params, m.size_gb), meta_style),
+            ])
+            .style(Style::default().bg(bg)),
+        );
     }
     if vis.is_empty() {
         lines.push(Line::styled("  no matches", Style::default().fg(s.dim)));
     }
+    let more_up = if top > 0 { "↑" } else { " " };
+    let more_dn = if top + rows < vis.len() { "↓" } else { " " };
     lines.push(Line::styled(
-        " ↑↓ move · type to filter · Enter select · Esc cancel",
+        format!(
+            " {more_up}{more_dn} ↑↓/PgUp/PgDn move · type to filter · Enter select · Esc cancel"
+        ),
         Style::default().fg(s.dim),
     ));
     f.render_widget(Paragraph::new(lines), inner);
+    if inner.width > 0 && inner.height > 0 {
+        let cx = inner
+            .x
+            .saturating_add(filter_prefix.chars().count() as u16)
+            .saturating_add(p.filter.chars().count() as u16)
+            .min(inner.right().saturating_sub(1));
+        f.set_cursor_position(Position::new(cx, inner.y));
+    }
 }
 
 fn draw_approval(f: &mut Frame, app: &App, a: &crate::app::Approval, area: Rect) {
@@ -260,23 +311,42 @@ fn draw_skin_pick(f: &mut Frame, app: &App, p: &crate::app::SkinPick, area: Rect
     let top = p.sel.saturating_sub(rows.saturating_sub(1));
     let mut lines = vec![];
     for (i, k) in p.skins.iter().enumerate().skip(top).take(rows) {
-        let bg = if i == p.sel { s.menu_sel } else { s.menu_bg };
+        let is_sel = i == p.sel;
+        let bg = if is_sel { s.menu_sel } else { s.menu_bg };
+        let ptr = if is_sel { "▸" } else { " " };
         let cur = if k.name == p.orig.name { "●" } else { " " };
         let sw = |col| Span::styled("██", Style::default().fg(col).bg(bg));
-        lines.push(Line::from(vec![
-            Span::styled(format!(" {cur} "), Style::default().fg(s.ok).bg(bg)),
-            Span::styled(
-                format!("{:<10}", k.name),
-                Style::default().fg(s.title).bg(bg),
-            ),
-            sw(k.bg),
-            sw(k.border),
-            sw(k.title),
-            sw(k.accent),
-            sw(k.ok),
-            sw(k.error),
-            Span::styled(format!(" {}", k.desc), Style::default().fg(s.dim).bg(bg)),
-        ]));
+        lines.push(
+            Line::from(vec![
+                Span::styled(
+                    format!(" {ptr}"),
+                    Style::default()
+                        .fg(s.accent)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("{cur} "), Style::default().fg(s.ok).bg(bg)),
+                Span::styled(
+                    format!("{:<10}", k.name),
+                    if is_sel {
+                        Style::default()
+                            .fg(s.title)
+                            .bg(bg)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(s.title).bg(bg)
+                    },
+                ),
+                sw(k.bg),
+                sw(k.border),
+                sw(k.title),
+                sw(k.accent),
+                sw(k.ok),
+                sw(k.error),
+                Span::styled(format!(" {}", k.desc), Style::default().fg(s.dim).bg(bg)),
+            ])
+            .style(Style::default().bg(bg)),
+        );
     }
     lines.push(Line::styled(
         " ↑↓ preview · Enter apply · Esc cancel",
@@ -397,23 +467,46 @@ pub fn draw(f: &mut Frame, app: &App) {
         let r = Rect::new(ia.x, ia.y.saturating_sub(n), pw, n);
         f.render_widget(Clear, r);
         let sel = app.sel.min(sug.len() - 1);
+        let top = sel.saturating_sub((n as usize).saturating_sub(1));
+        let desc_w = (pw as usize).saturating_sub(14);
         let rows: Vec<Line> = sug
             .iter()
-            .take(8)
             .enumerate()
+            .skip(top)
+            .take(n as usize)
             .map(|(i, (c, d))| {
-                let bg = if i == sel {
+                let is_sel = i == sel;
+                let bg = if is_sel {
                     s.menu_sel
                 } else {
                     Color::Rgb(0x1a, 0x1a, 0x2e)
                 };
+                let ptr = if is_sel { "▸" } else { " " };
                 Line::from(vec![
-                    Span::styled(format!(" {c:<11}"), Style::default().fg(s.title).bg(bg)),
                     Span::styled(
-                        format!("{:<w$}", d, w = pw as usize - 12),
+                        format!(" {ptr}"),
+                        Style::default()
+                            .fg(s.accent)
+                            .bg(bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("{c:<12}"),
+                        if is_sel {
+                            Style::default()
+                                .fg(s.title)
+                                .bg(bg)
+                                .add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default().fg(s.title).bg(bg)
+                        },
+                    ),
+                    Span::styled(
+                        format!("{:<w$}", transcript::trunc(d, desc_w), w = desc_w),
                         Style::default().fg(s.dim).bg(bg),
                     ),
                 ])
+                .style(Style::default().bg(bg))
             })
             .collect();
         f.render_widget(Paragraph::new(rows), r);
@@ -442,6 +535,7 @@ mod tests {
                 allow_skills: false,
                 allow_mcp: false,
                 allow_web: false,
+                allow_netrepair: false,
                 personality: String::new(),
                 context_window: None,
                 compress_next: false,
@@ -508,13 +602,14 @@ mod tests {
             params: "27B".into(),
             size_gb: 17.0,
         };
-        a.picker = Some(crate::app::Picker {
-            models: vec![m("qwen3.5:27b"), m("gemma4:12b")],
-            filter: String::new(),
-            sel: 1,
-        });
+        a.picker = Some(crate::app::Picker::new(
+            vec![m("qwen3.5:27b"), m("gemma4:12b")],
+            1,
+        ));
         let s = render(&a, 100, 30);
         assert!(s.contains("Select model"));
+        assert!(s.contains("(2/2)"));
+        assert!(s.contains("▸"));
         assert!(s.contains("qwen3.5:27b") && s.contains("gemma4:12b"));
     }
 

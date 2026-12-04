@@ -4,7 +4,7 @@
 ## life), and are all killed when the run ends.
 
 import std/[json, monotimes, posix, strutils, times]
-import ./[types, sandbox]
+import ./[types, sandbox, netrepair]
 
 const
   MaxKeep = 64 * 1024        ## ring of the last bytes kept per process
@@ -103,7 +103,8 @@ proc runProcess*(m: ProcManager; args: JsonNode; cfg: AgentConfig): ToolResult =
     let ws = openWorkspace(cfg.cwd)
     defer: ws.close()
     let (argv, extra) = sandboxCommand(exe, ws.path, cmd, cfg.scopeActive, cfg.unitPrefix,
-                                       "ps", cfg.limitMemoryMb, cfg.limitPids)
+                                       "ps", cfg.limitMemoryMb, cfg.limitPids,
+                                       netrepairDir = netrepairSandboxDir(cfg))
     let h = startBackground(argv, ws.path, ws.fd, extra)
     inc m.counter
     let p = BgProc(id: "p" & $m.counter, command: cmd, h: h, started: getMonoTime())

@@ -173,6 +173,8 @@ malyutka mandate --approve:ID [--digest:CRC] | --revoke:ID | --resume:ID
 | `--base-url:URL` | e.g. `http://127.0.0.1:11434` (Ollama) or `http://127.0.0.1:8000` (vLLM) |
 | `--api-key:KEY` | prefer the `MALYUTKA_API_KEY` environment variable |
 | `--allow-shell` | enable the **sandboxed** shell capability |
+| `--allow-netrepair` | enable host network repair via the host `netrepaird` Unix socket (`net_repair` tool + read-only `/run/netrepair` bind mount in the sandbox; no `NET_ADMIN`, no `--share-net`, no other `/run` access; `diag`/`help` run unasked as B0, mutating repair verbs ask as B3; `--netrepair-sock:PATH` overrides the socket path) |
+| `malyutka netrepair [verb]` | talk directly to the host `netrepaird` Unix socket (`help`, `diag`, or a fixed repair verb) |
 | `--web` | enable `web_fetch` (http/https page text) and, when a backend is configured, `web_search` (SearXNG, Brave or Tavily; **every call asks**, except a `trust: allow` SearXNG on loopback; URLs with credentials, private/metadata addresses and denylisted domains are denied outright). Runs through the sandboxed `malyutka_web` helper, so it needs `nimble build` to have produced both binaries and libssl installed; `<state>/web.json` holds the denylist, options and the search backend ([SPEC-011](spec/SPEC-011-web-access.md)) |
 | `malyutka web-setup` | starts a local SearXNG in docker (127.0.0.1 only, no account or key) and writes `web.json`; with no `search` config, `web_search` defaults to that instance and asks on every call |
 | `malyutka` / `malyutka tui` | bare `malyutka` on a terminal opens the TUI (looked up via `$MALYUTKA_TUI`, next to the binary, `tui/target/{release,debug}`, then PATH; build it with `cd tui && cargo build --release`); piped, it prints the help |
@@ -202,8 +204,10 @@ malyutka mandate --approve:ID [--digest:CRC] | --revoke:ID | --resume:ID
 | `--scope-miss-limit:N` | uncovered ASKs in a row that suspend the latch (default 3; 0 = off) |
 
 **Environment:** `MALYUTKA_PROVIDER`, `MALYUTKA_MODEL`, `MALYUTKA_BASE_URL`,
-`MALYUTKA_API_KEY`, and `MALYUTKA_STATE_DIR` (journal and sessions; default
-`~/.local/state/malyutka`, and it must not overlap the workspace).
+`MALYUTKA_API_KEY`, `MALYUTKA_STATE_DIR` (journal and sessions; default
+`~/.local/state/malyutka`, and it must not overlap the workspace), and
+`MALYUTKA_NETREPAIR_SOCK` (host `netrepaird` Unix socket; default
+`/run/netrepair/netrepair.sock`).
 
 **Exit codes:**
 

@@ -150,6 +150,11 @@ proc consoleSink*(theme: Theme): EventSink =
       tag = "RTRY"; detail = "attempt " & $payload{"attempt"}.getInt & "/" &
         $payload{"maxRetries"}.getInt & " in " & $payload{"backoffMs"}.getInt & "ms: " &
         short(payload{"reason"}.getStr, 120)
+    of "netrepair.called":
+      tag = "NETR"; detail = payload{"verb"}.getStr & " (" & $payload{"bytes"}.getInt & " bytes" &
+        (if payload{"refused"}.getBool: ", refused" else: "") & ")"
+    of "netrepair.unavailable":
+      tag = "WARN"; detail = "netrepair unavailable: " & payload{"reason"}.getStr
     else:
       tag = "EVT "; detail = kind & " " & short($payload)
     stderr.writeLine(themed(theme, "  " & seqPart & " " & tag & "  " & sanitizeTerminal(detail)))

@@ -97,11 +97,16 @@ proc close*(h: WorkspaceHandle) =
 const SandboxPath* = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 proc bwrapArgv*(wsPath: string; command: string;
-                extraSetenv: seq[tuple[k, v: string]] = @[]): seq[string] =
+                extraSetenv: seq[tuple[k, v: string]] = @[];
+                netrepairDir = ""): seq[string] =
   ## Empty tmpfs root; allowlisted system dirs read-only; private /dev, /proc,
   ## /tmp; the workspace read-write FROM FD 3 (see openWorkspace); all
   ## namespaces unshared (network included). Merged-/usr symlinks
   ## (/bin -> usr/bin) are recreated as symlinks.
+  ## When netrepairDir is non-empty (opt-in --allow-netrepair), ONLY that
+  ## validated host directory (e.g. /run/netrepair) is mounted read-only so
+  ## commands can connect to netrepaird's Unix socket without weakening the
+  ## network namespace or exposing any other /run entries.
   ## ORDER MATTERS: /tmp is mounted before the workspace bind, otherwise a
   ## workspace located under /tmp is hidden by the tmpfs.
   # --clearenv + the same five variables spawnClean already scrubs to: anything the
@@ -115,6 +120,8 @@ proc bwrapArgv*(wsPath: string; command: string;
       result.add ["--symlink", expandSymlink(d), d]
     elif dirExists(d):
       result.add ["--ro-bind", d, d]
+  if netrepairDir.len > 0 and dirExists(netrepairDir) and not symlinkExists(netrepairDir):
+    result.add ["--ro-bind", netrepairDir, netrepairDir]
   result.add ["--dev", "/dev",
               "--proc", "/proc",
               "--tmpfs", "/tmp",
@@ -414,10 +421,10 @@ proc scopedArgv*(unit: string; memoryMb, pids: int; inner: seq[string]): seq[str
   pre & inner
 
 proc sandboxCommand*(exe, wsPath, command: string; scopeActive: bool; unitPrefix, kind: string;
-                     memoryMb, pids: int): tuple[argv: seq[string], env: seq[EnvPair]] =
+                     memoryMb, pids: int; netrepairDir = ""): tuple[argv: seq[string], env: seq[EnvPair]] =
   ## The one place the sandboxed argv is assembled for `shell` and `process`:
   ## bwrap, wrapped in a limited scope when the probe succeeded.
-  result.argv = @[exe] & bwrapArgv(wsPath, command)
+  result.argv = @[exe] & bwrapArgv(wsPath, command, netrepairDir = netrepairDir)
   if scopeActive:
     result.argv = scopedArgv(nextUnit(unitPrefix, kind), memoryMb, pids, result.argv)
     result.env = scopeEnv()

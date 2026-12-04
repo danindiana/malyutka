@@ -1,6 +1,7 @@
 use crate::events::{exit_meaning, Event};
 use crate::runner::{Handle, Msg};
 use crate::skin::Skin;
+use std::cell::Cell;
 use std::time::Instant;
 
 pub enum Item {
@@ -35,6 +36,7 @@ pub struct Config {
     pub allow_skills: bool,
     pub allow_mcp: bool,
     pub allow_web: bool,
+    pub allow_netrepair: bool,
     pub personality: String,
     pub context_window: Option<u64>,
     pub compress_next: bool,
@@ -61,15 +63,42 @@ pub struct Picker {
     pub models: Vec<crate::ollama::Model>,
     pub filter: String,
     pub sel: usize,
+    pub top: Cell<usize>,
 }
 
 impl Picker {
+    pub fn new(models: Vec<crate::ollama::Model>, sel: usize) -> Self {
+        Self {
+            models,
+            filter: String::new(),
+            sel,
+            top: Cell::new(sel.saturating_sub(6)),
+        }
+    }
+
     pub fn visible(&self) -> Vec<&crate::ollama::Model> {
         let f = self.filter.to_lowercase();
         self.models
             .iter()
             .filter(|m| m.name.to_lowercase().contains(&f))
             .collect()
+    }
+
+    pub fn move_up(&mut self, n: usize) {
+        if n > 0 {
+            self.sel = if self.sel == 0 { n - 1 } else { self.sel - 1 };
+        }
+    }
+
+    pub fn move_down(&mut self, n: usize) {
+        if n > 0 {
+            self.sel = (self.sel + 1) % n;
+        }
+    }
+
+    pub fn reset_filter_selection(&mut self) {
+        self.sel = 0;
+        self.top.set(0);
     }
 }
 
@@ -181,6 +210,7 @@ impl App {
             (self.cfg.allow_skills, "--skills"),
             (self.cfg.allow_mcp, "--mcp"),
             (self.cfg.allow_web, "--web"),
+            (self.cfg.allow_netrepair, "--allow-netrepair"),
         ] {
             if on {
                 args.push(flag.to_string());
@@ -502,6 +532,29 @@ impl App {
                 "web tools unavailable: {}",
                 e.s("reason")
             ))),
+            "netrepair.called" => {
+                let bytes = e.payload.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0);
+                let refused = e
+                    .payload
+                    .get("refused")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let msg = format!(
+                    "netrepair: {} ({} bytes{})",
+                    e.s("verb"),
+                    bytes,
+                    if refused { ", refused" } else { "" }
+                );
+                if refused {
+                    self.items.push(Item::Warn(msg));
+                } else {
+                    self.items.push(Item::Note(msg));
+                }
+            }
+            "netrepair.unavailable" => self.items.push(Item::Warn(format!(
+                "netrepair unavailable: {}",
+                e.s("reason")
+            ))),
             "mcp.connected" => {
                 let server = e.s("server");
                 let n = e.payload.get("tools").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -791,6 +844,7 @@ mod tests {
                 allow_skills: false,
                 allow_mcp: false,
                 allow_web: false,
+                allow_netrepair: false,
                 personality: String::new(),
                 context_window: None,
                 compress_next: false,
@@ -895,6 +949,7 @@ mod picker_tests {
                 allow_skills: false,
                 allow_mcp: false,
                 allow_web: false,
+                allow_netrepair: false,
                 personality: String::new(),
                 context_window: None,
                 compress_next: false,
@@ -920,12 +975,28 @@ mod picker_tests {
             params: String::new(),
             size_gb: 1.0,
         };
-        let p = Picker {
-            models: vec![m("Qwen3:9b"), m("gemma4:12b")],
-            filter: "qwen".into(),
-            sel: 0,
-        };
+        let mut p = Picker::new(vec![m("Qwen3:9b"), m("gemma4:12b")], 0);
+        p.filter = "qwen".into();
         assert_eq!(p.visible().len(), 1);
+    }
+
+    #[test]
+    fn picker_navigation_wraps_and_handles_empty() {
+        let m = |n: &str| Model {
+            name: n.into(),
+            params: String::new(),
+            size_gb: 1.0,
+        };
+        let mut p = Picker::new(vec![m("a"), m("b"), m("c")], 0);
+        p.move_up(3);
+        assert_eq!(p.sel, 2);
+        p.move_down(3);
+        assert_eq!(p.sel, 0);
+        p.move_down(3);
+        assert_eq!(p.sel, 1);
+        p.move_up(0);
+        p.move_down(0);
+        assert_eq!(p.sel, 1);
     }
 
     #[test]
@@ -1237,5 +1308,32 @@ mod picker_tests {
         assert!(!a.run_args("x").contains(&"--web".to_string()));
         a.cfg.allow_web = true;
         assert!(a.run_args("x").contains(&"--web".to_string()));
+    }
+
+    #[test]
+    fn netrepair_events_and_flag() {
+        let mut a = app();
+        a.on_event(ev(
+            "netrepair.called",
+            serde_json::json!({"verb":"diag","bytes":512,"refused":false}),
+        ));
+        a.on_event(ev(
+            "netrepair.called",
+            serde_json::json!({"verb":"flush-dns","bytes":90,"refused":true}),
+        ));
+        a.on_event(ev(
+            "netrepair.unavailable",
+            serde_json::json!({"reason":"socket missing"}),
+        ));
+        assert!(
+            matches!(&a.items[0], Item::Note(t) if t.contains("diag") && t.contains("512 bytes"))
+        );
+        assert!(
+            matches!(&a.items[1], Item::Warn(t) if t.contains("flush-dns") && t.contains("refused"))
+        );
+        assert!(matches!(&a.items[2], Item::Warn(t) if t.contains("socket missing")));
+        assert!(!a.run_args("x").contains(&"--allow-netrepair".to_string()));
+        a.cfg.allow_netrepair = true;
+        assert!(a.run_args("x").contains(&"--allow-netrepair".to_string()));
     }
 }

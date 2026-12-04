@@ -4,7 +4,7 @@
 ## Every Decision names the layer responsible.
 
 import std/[json, strutils]
-import ./[types, urlsafety]
+import ./[types, urlsafety, netrepair]
 
 type PolicyLayer* = object
   id*: string
@@ -170,5 +170,23 @@ let webAskLayer* = PolicyLayer(id: "web.ask",
       return (vAsk, "web access: " & target)
     (vAllow, ""))
 
+let netrepairAskLayer* = PolicyLayer(id: "netrepair.ask",
+  check: proc(call: ToolCall; cap: Capability; effect: EffectClass;
+              cfg: AgentConfig): tuple[verdict: Verdict, reason: string] =
+    ## Fixed-verb host network repair: unknown verbs are DENIED outright (an
+    ## approver cannot override); diag/help (B0) run unasked; mutating repair
+    ## verbs (B3) require operator approval (mandate, approver, else deny).
+    if call.name == "net_repair":
+      let v = if call.args.kind == JObject and call.args.hasKey("verb") and
+                 call.args["verb"].kind == JString:
+                call.args["verb"].getStr.strip
+              else: ""
+      if not isNetrepairVerb(v):
+        return (vDeny, "unknown net_repair verb: " & v)
+      if effect > b0ReadOnly:
+        return (vAsk, "host network repair: " & v)
+    (vAllow, ""))
+
 proc defaultLayers*(): seq[PolicyLayer] =
-  @[confinementLayer, denylistLayer, dangerousLayer, approvalLayer, mcpAskLayer, webUrlLayer, webAskLayer]
+  @[confinementLayer, denylistLayer, dangerousLayer, approvalLayer, mcpAskLayer,
+    webUrlLayer, webAskLayer, netrepairAskLayer]

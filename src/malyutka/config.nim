@@ -74,6 +74,9 @@ proc loadConfig*(path: string; base = defaultConfig()): AgentConfig =
   if j.hasKey("allowShell"): result.allowShell = j["allowShell"].getBool
   if j.hasKey("allowFiles"): result.allowFiles = j["allowFiles"].getBool
   if j.hasKey("allowWeb"): result.allowWeb = j["allowWeb"].getBool
+  if j.hasKey("allowNetrepair"): result.allowNetrepair = j["allowNetrepair"].getBool
+  if j.hasKey("netrepairSock"): result.netrepairSock = j["netrepairSock"].getStr
+  if j.hasKey("netrepairTimeoutSec"): result.netrepairTimeoutSec = j["netrepairTimeoutSec"].getInt
   if j.hasKey("allowSkills"): result.allowSkills = j["allowSkills"].getBool
   if j.hasKey("allowMcp"): result.allowMcp = j["allowMcp"].getBool
   if j.hasKey("allowProcess"): result.allowProcess = j["allowProcess"].getBool
@@ -110,3 +113,4 @@ proc loadConfig*(path: string; base = defaultConfig()): AgentConfig =
   if result.limitPids < 0: raise newException(ValueError, "limitPids must be >= 0")
   if result.scopeMissLimit < 0: raise newException(ValueError, "scopeMissLimit must be >= 0")
   if result.providerRetries < 0: raise newException(ValueError, "providerRetries must be >= 0")
+  if result.netrepairTimeoutSec < 1: raise newException(ValueError, "netrepairTimeoutSec must be >= 1")

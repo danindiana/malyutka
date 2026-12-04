@@ -1,5 +1,5 @@
 import std/[asyncdispatch, json, os, parseopt, posix, strutils, tables, terminal]
-import malyutka/[types, provider, core, session, events, config, sandbox, journal, approval, memory, latch, tools, web, policy, websetup, trajectory]
+import malyutka/[types, provider, core, session, events, config, sandbox, journal, approval, memory, latch, tools, web, policy, websetup, trajectory, netrepair]
 import malyutka/experiment/[randomizer, event_recorder, trial, redirect]
 
 const Version = "0.13.0"
@@ -12,6 +12,7 @@ Usage:
   malyutka                             On a terminal: open the TUI (needs the tui/ build); otherwise this help
   malyutka tui [tui options]           Open the TUI explicitly
   malyutka doctor
+  malyutka netrepair [verb]            Talk to host netrepaird (default: help; e.g. diag, flush-dns, ...)
   malyutka web-setup [--port:N] [--ask]  Start a local SearXNG in docker (loopback only, no key) and write web.json
   malyutka sessions [--json]           List saved sessions (newest first)
   malyutka sessions --show:ID          Print a session transcript
@@ -56,6 +57,8 @@ Options:
   --mcp                      Connect the MCP servers in <state>/mcp.json (sandboxed; every call asks; see spec/SPEC-010)
   --web                      Enable web_fetch / web_search (via the sandboxed malyutka_web helper; every call asks; see spec/SPEC-011)
   --web-backend:NAME         Search backend: searxng|brave|tavily (overrides search.backend in <state>/web.json; no fallback)
+  --allow-netrepair          Enable host network repair via netrepaird Unix socket (net_repair tool + read-only socket mount in sandbox)
+  --netrepair-sock:PATH      Override netrepaird Unix socket path (default $MALYUTKA_NETREPAIR_SOCK or /run/netrepair/netrepair.sock)
   --skills                   Enable skills_list / skill_view / skill_save (<state>/skills; save needs approval)
   --allow-memory             Enable the `memory` tool and inject memory.md into the prompt
   --soul:PATH                Operator persona file (default <state>/SOUL.md if present)
@@ -86,6 +89,7 @@ Options:
 Environment:
   MALYUTKA_PROVIDER MALYUTKA_MODEL MALYUTKA_BASE_URL MALYUTKA_API_KEY
   MALYUTKA_STATE_DIR   journal + sessions (default ~/.local/state/malyutka)
+  MALYUTKA_NETREPAIR_SOCK  netrepaird Unix socket (default /run/netrepair/netrepair.sock)
 
 Exit codes: 0 answered, 1 failure, 2 usage, 3 confinement unavailable, 4 halted,
             5 journal unavailable, misplaced, or unknown outcomes pending,
@@ -379,6 +383,9 @@ proc doctor() =
       let sc = dc.webSearch
       echo "web search: ", sc.backend, " at ", sc.url, (if sc.keyEnv.len > 0: " (key from $" & sc.keyEnv & (if getEnv(sc.keyEnv).len > 0: ", set)" else: ", NOT set)") else: ""),
            (if searchExempt(dc): "; runs unasked (trusted loopback)" else: "; every call asks")
+  let (nok, ndetail) = probeNetrepair()
+  echo "netrepair: ", (if nok: "socket OK (" & ndetail & ")"
+                       else: "UNAVAILABLE - " & ndetail & " (--allow-netrepair will not register net_repair)")
   echo "journal: ", journalPath()
   if not ok:
     echo "note: --allow-shell will refuse to run until the sandbox probe passes."
@@ -457,6 +464,24 @@ proc experimentCmd() =
   if sc.health == jhCorrupt: quit(6)
   quit(0)
 
+proc netrepairCmd() =
+  var verb = "help"
+  var sock = ""
+  for i in 2 .. paramCount():
+    let a = paramStr(i)
+    if a.startsWith("--sock:"):
+      sock = a[7 .. ^1]
+    elif a.startsWith("-"):
+      stderr.writeLine("error: unknown option " & a); quit(2)
+    else:
+      verb = a
+  let resolved = resolveNetrepairSock(sock)
+  let r = callNetrepairSock(resolved, verb)
+  if r.output.len > 0: stdout.write(r.output)
+  if not r.output.endsWith("\n"): stdout.write("\n")
+  if not r.ok or r.output.startsWith("REFUSED:"): quit(1)
+  quit(0)
+
 proc main() =
   if paramCount() == 0:
     # bare `malyutka` on a terminal opens the TUI; piped or redirected, it prints the help as before
@@ -465,6 +490,7 @@ proc main() =
   let cmd = paramStr(1)
   if cmd == "tui": launchTui(commandLineParams()[1 .. ^1])
   if cmd == "doctor": doctor(); quit(0)
+  if cmd == "netrepair": netrepairCmd()
   if cmd == "web-setup":
     var port = DefaultSearxPort
     var trust = true
@@ -520,6 +546,8 @@ proc main() =
         of "skills": cfg.allowSkills = true
         of "web": cfg.allowWeb = true
         of "web-backend": cfg.webBackend = val.toLowerAscii
+        of "allow-netrepair": cfg.allowNetrepair = true
+        of "netrepair-sock": cfg.netrepairSock = val
         of "mcp": cfg.allowMcp = true
         of "allow-process": cfg.allowProcess = true
         of "max-processes": cfg.maxProcesses = parseInt(val)
