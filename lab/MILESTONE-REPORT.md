@@ -17,17 +17,19 @@ Structured per `MODEL-SYLLABUS.md` §5.
     - [M8-OPERATOR-ABLATION.md](evidence/M8-OPERATOR-ABLATION.md)
     - [M5-M10-GPU-STUDY.md](evidence/M5-M10-GPU-STUDY.md)
     - [M11-CONFIRMATORY-REPORT.md](evidence/M11-CONFIRMATORY-REPORT.md)
+    - [M12-SIM-CRSI-STUDY.md](evidence/M12-SIM-CRSI-STUDY.md)
 - **M2/M3 Experience Sidecar, Decoding Telemetry & Independent MALA-02 Suite (`lab/experience/`, `lab/evaluation/`):**
   - `lab/experience/{schema.py,ingest.py,replay.py}` — append-only `experience/1` sidecar, assistant loss-mask & token-prefix round-trip validator, separate `privileged-feedback/1` chronology/leakage guards, symlink-safe workspace snapshots & counterfactual state forking
   - `lab/evaluation/{metrics.py,stats.py,economics.py,holdout.py,decoding_proxy.py,coding_suite.py,coding_runner.py}` — failure taxonomy, empirical reach & accuracy-vs-cost curves, task-clustered paired permutation & cluster bootstrap CI, non-inferiority gate, break-even economics, SHA-256 sealed holdout manifests, loopback decoding-control & exact token-telemetry proxy, and the 6-family 48-task independent multi-file MALA-02 coding suite verified in read-only `bwrap`
 - **M4–M6 Training Objectives (`lab/training/`):**
   - `lab/training/opsd/{objective.py,torch_trainer.py,run_m4_math_repro.py}` — exact Zhao et al. (ICML 2026) Eq. (6)–(9) forward KL / reverse KL / JSD, chunked full-vocab PyTorch GPU trainer with pointwise $f$-divergence clipping $\sum_v \min(\ell^{(f)}_{n,v}, \tau)$, physically separate frozen teacher verified by SHA-256 digest, and scaled-budget MATH-500 reproduction harness
   - `lab/training/sdpo/hindsight.py`, `lab/training/opd/counterfactual.py`, `lab/training/run_m5_m10_gpu_suite.py` — live dual-GPU SDPO turn-local compressed hindsight, counterfactual replay, WSP, task-scoped adapters, and continual retention suite
-- **M7–M11 Interventions, Confirmatory Harness & Registry (`lab/interventions/`, `lab/registry/`):**
+- **M7–M12 Interventions, CRSI + SIM, Confirmatory Harness & Registry (`lab/interventions/`, `lab/registry/`):**
   - `lab/interventions/wsp/proposal.py`, `lab/interventions/operators/{reference.py,run_m8_live_ablation.py}`, `lab/interventions/hyperthink/adapter.py`
+  - `lab/interventions/sim/{memory.py,harness.py,optimizer.py,stats.py,run_crsi_study.py}` (`SPEC-014`, Arm C) — Self-Improvement Memory (`malyutka-sim/1`), evolvable advisory harness + bounded `ExecutionGatingInterlock`, two-stage Proposer–Evaluator–Selector CRSI outer loop (4-condition transfer, generation chain, `S1`/`S2` shared-harness synthesis, source retention), exact Appendix C.4 paired statistics, and immutable `CandidateRegistry` export
   - `lab/registry/{store.py,run_m11_confirmatory.py}` — workspace-disjoint immutable candidate manifest registry, fail-closed operator-only promotion gate, and untouched sealed holdout confirmatory runner
 - **Verification tests (`lab/tests/`):**
-  - **35 unit/integration/bwrap/PyTorch tests** (12 frozen MALA-01 + 23 M0–M11 & MALA-02 bwrap tests).
+  - **44 unit/integration/bwrap/PyTorch tests** (12 frozen MALA-01 + 23 M0–M11 & MALA-02 bwrap tests + 9 SPEC-014 SIM/CRSI tests).
 
 ## 2. What was actually executed
 
@@ -45,8 +47,9 @@ Structured per `MODEL-SYLLABUS.md` §5.
 | M2/M8 independent MALA-02 `dev` decoding & operator ablation (`qwen3.5:4b`, 6 arms × 12 multi-file tasks = 72 episodes, 0 infra err) | `PASS` (`B1`) / `NEG` (`I_active` acc) | [M8-OPERATOR-ABLATION.md](evidence/M8-OPERATOR-ABLATION.md): `A_default` `1/12`, **`B1` `4/12` (`+25pp`, `-23%` wall)**, `B3` (think OFF) `1/12`, M8 `I_active`/`gate_off`/`sham` all `3/12` (`I_active` cut wall `-29.5%` vs `gate_off` but did not beat `B1` accuracy) |
 | M5–M10 dual-GPU coding, counterfactual, WSP, routed adapter & continual retention study (`Qwen/Qwen3-1.7B` bf16, MALA-02 + MATH-500 retention) | `PASS` (executed) / honest mixed | [M5-M10-GPU-STUDY.md](evidence/M5-M10-GPU-STUDY.md): 0/12 strict 1-shot task pass; case-level `E_OPSD_ref` `39.2%` > `F_SDPO_compressed` `36.9%` > `Base` `32.8%` > `D_SFT` `25.8%` (`E vs D`: `+13.3pp`, `p=0.0078`); M6 CF null (`0.0`); M7 WSP null + bit-exact rollback; M9 router `12/12`; M10 selector chose `Base_unmodified` |
 | M11 untouched 18-task sealed holdout confirmatory study (`qwen3.5:4b`, manifest `2d5cfa94...`, 36 episodes, 0 infra err) | `PASS` (numeric bound) / `AWAITING OPERATOR` | [M11-CONFIRMATORY-REPORT.md](evidence/M11-CONFIRMATORY-REPORT.md): **`A_default` `4/18` (`22.2%`, `783s`) → `B1` `8/18` (`44.4%`, `603s`, `+22.2pp`, `0` regressions, 95% CI `[+5.6, +44.4]`, `2.6×` better cost/success, break-even `39` eps)**; immutable manifest registered; auto-promotion gate failed closed |
-| Isolated GPU PyTorch/HF training venv (`$HOME/mala-venvs/lab-gpu`) | `PASS` | Python `3.12.16`, `torch 2.11.0+cu128` (`cuda: True` on RTX 4080 SUPER + RTX 5070), `transformers 5.25.1`, `peft 0.22.0`, `accelerate 1.16.0`, `datasets 5.2.0`; `lab/tests/` `35/35` pass under venv |
-| Lab unit/negative/boundary/bwrap suite (`lab/tests/`) | `PASS` | `35/35` OK in GPU venv (`34/35` + 1 torch-skipped in system Python 3.10) |
+| M12 live CRSI + SIM pilot (`SPEC-014`, `arXiv:2611.18856v2`, `MALA-01 qwen3.5:2b` → `MALA-02 qwen3.5:4b`, 4 conditions, ~77 episodes) | `PASS` (integration pilot) | [M12-SIM-CRSI-STUDY.md](evidence/M12-SIM-CRSI-STUDY.md): Source RSI `50% → 75%` evolve, `75% → 100%` (`+25pp`) held-out; live Stage-1 screener caught invalid `max_steps=32` proposal pre-execution; `carried_from` & `U(M_t, ∅)=M_t` verified; Table 3 stats reproduced in unit tests |
+| Isolated GPU PyTorch/HF training venv (`$HOME/mala-venvs/lab-gpu`) | `PASS` | Python `3.12.16`, `torch 2.11.0+cu128` (`cuda: True` on RTX 4080 SUPER + RTX 5070), `transformers 5.25.1`, `peft 0.22.0`, `accelerate 1.16.0`, `datasets 5.2.0`; `lab/tests/` `44/44` pass under venv |
+| Lab unit/negative/boundary/bwrap suite (`lab/tests/`) | `PASS` | `44/44` OK in GPU venv (`43/44` + 1 torch-skipped in system Python 3.10) |
 
 ## 3. Results including negatives and baseline observations
 
