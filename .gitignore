@@ -16,3 +16,4 @@ m2-live-report-*.txt
 __pycache__/
 *.pyc
 lab/profile.local.json
+docs/sessions/
