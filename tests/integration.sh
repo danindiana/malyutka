@@ -629,5 +629,22 @@ else bad "journal gc-locks: dry=($dry) gc=($gc)"; fi
 unset MALYUTKA_STATE_DIR
 export MALYUTKA_STATE_DIR="$WORK/state"
 
+# 18. SPEC-013 Part 2: opt-in experiment layer CLI wiring + `malyutka experiment` inspector
+export MALYUTKA_STATE_DIR="$WORK/m10/state"; mkdir -p "$MALYUTKA_STATE_DIR"
+"$BIN" run --provider:mock --experiment --experiment-seed:0123456789abcdef --experiment-q:0.5 --experiment-k0:0 --experiment-window:2 --experiment-placebo --experiment-task:smoke-1 --experiment-family:cli --json 'experiment smoke' > "$WORK/m10.trace" 2> "$WORK/m10.err"; rc=$?
+expjson=$("$BIN" experiment --json 2>&1); exprc=$?
+if [ "$rc" -eq 0 ] && [ "$exprc" -eq 0 ] && grep -q '"experiment.point"' "$WORK/m10.trace" && grep -q '"experiment.delivery"' "$WORK/m10.trace" && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["health"]=="OK" and len(d["episodes"])==1 and d["episodes"][0]["status"]=="COMPLETE" and d["episodes"][0]["points"][0]["deliveryStatus"]=="DELIVERED"' "$expjson"; then
+  ok "experiment: --experiment + --experiment-placebo logs durable anchored points and replays OK via 'malyutka experiment --json'"
+else bad "experiment smoke (rc=$rc exprc=$exprc): $expjson"; fi
+
+"$BIN" run --provider:mock --experiment --experiment-q:1.5 'bad q' > /dev/null 2>&1; rc=$?
+[ "$rc" -eq 2 ] && ok "experiment: invalid --experiment-q is refused with exit 2" || bad "invalid q rc=$rc"
+
+"$BIN" run --provider:mock --experiment --experiment-log:"$(pwd)/exp.jsonl" 'log in ws' > /dev/null 2>&1; rc=$?
+[ "$rc" -eq 5 ] && ok "experiment: --experiment-log inside workspace is refused with exit 5" || bad "log in ws rc=$rc"
+
+unset MALYUTKA_STATE_DIR
+export MALYUTKA_STATE_DIR="$WORK/state"
+
 echo "integration: $pass passed, $fail failed"
 [ $fail -eq 0 ]

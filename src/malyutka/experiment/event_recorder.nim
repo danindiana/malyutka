@@ -55,6 +55,7 @@ type
     k0*: int                ## completed turns before the first eligible point
     windowLen*: int         ## tool actions per outcome window
     intervention*: string   ## versioned intervention id, e.g. "REDIRECT-v1"
+    placebo*: bool          ## when true, CONTINUE points deliver matched neutral placebo
 
   Recorder* = ref object
     j: Journal
@@ -73,7 +74,8 @@ proc validDesign*(d: Design): string =
   ""
 
 proc designJson*(d: Design): JsonNode =
-  %*{"q": d.q, "k0": d.k0, "windowLen": d.windowLen, "intervention": d.intervention}
+  result = %*{"q": d.q, "k0": d.k0, "windowLen": d.windowLen, "intervention": d.intervention}
+  if d.placebo: result["placebo"] = %true
 
 proc chainNext*(head, kind: string; data: JsonNode): string =
   crc32(head & "\x1f" & kind & "\x1f" & $data)
@@ -127,7 +129,12 @@ proc episodeStart*(r: Recorder; episode, task, family: string; seed: uint64;
   r.heads[episode] = GenesisHead
   r.counts[episode] = 0
 
-proc observe*(r: Recorder; episode, kind: string; data: JsonNode): tuple[t: int, head: string] =
+proc addAnchor(rec: JsonNode; runId, eventId: string) =
+  if runId.len > 0: rec["run"] = %runId
+  if eventId.len > 0: rec["eventId"] = %eventId
+
+proc observe*(r: Recorder; episode, kind: string; data: JsonNode;
+              runId = ""; eventId = ""): tuple[t: int, head: string] =
   ## Appends one observation. Data is canonicalised through one JSON round trip
   ## so the chain digest is the one replay will recompute.
   r.requireEpisode(episode)
@@ -135,7 +142,9 @@ proc observe*(r: Recorder; episode, kind: string; data: JsonNode): tuple[t: int,
   let d = if data.isNil: newJObject() else: parseJson($data)
   let t = r.counts[episode] + 1
   let h = chainNext(r.heads[episode], kind, d)
-  r.write(%*{"rec": "obs", "episode": episode, "t": t, "kind": kind, "data": d, "h": h})
+  var rec = %*{"rec": "obs", "episode": episode, "t": t, "kind": kind, "data": d, "h": h}
+  addAnchor(rec, runId, eventId)
+  r.write(rec)
   r.counts[episode] = t          # only once durable
   r.heads[episode] = h
   (t, h)
@@ -144,14 +153,17 @@ proc history*(r: Recorder; episode: string): tuple[t: int, head: string] =
   r.requireEpisode(episode)
   (r.counts[episode], r.heads[episode])
 
-proc pointIneligible*(r: Recorder; episode: string; why: Ineligible) =
+proc pointIneligible*(r: Recorder; episode: string; why: Ineligible;
+                      runId = ""; eventId = "") =
   if why == inNone: raise newException(ExperimentError, "pointIneligible needs a reason")
   let (t, h) = r.history(episode)
-  r.write(%*{"rec": "point", "episode": episode, "eligible": false, "reason": $why,
-             "histT": t, "histHead": h})
+  var rec = %*{"rec": "point", "episode": episode, "eligible": false, "reason": $why,
+               "histT": t, "histHead": h}
+  addAnchor(rec, runId, eventId)
+  r.write(rec)
 
 proc pointAssigned*(r: Recorder; episode: string; a: Assignment; intervention: string;
-                    features: JsonNode = nil) =
+                    features: JsonNode = nil; runId = ""; eventId = "") =
   ## The write-ahead record of a randomized decision. Durable before the caller
   ## may deliver anything (E3).
   let (t, h) = r.history(episode)
@@ -159,6 +171,7 @@ proc pointAssigned*(r: Recorder; episode: string; a: Assignment; intervention: s
                "arm": $a.arm, "q": a.q, "p": a.p, "u": a.u, "x": seedHex(a.x),
                "intervention": intervention, "histT": t, "histHead": h}
   if not features.isNil: rec["features"] = features
+  addAnchor(rec, runId, eventId)
   r.write(rec)
 
 proc windowClose*(r: Recorder; episode: string; c: WindowClose) =
@@ -166,9 +179,27 @@ proc windowClose*(r: Recorder; episode: string; c: WindowClose) =
   r.write(%*{"rec": "window.close", "episode": episode, "k": c.k, "reason": $c.reason,
              "actions": c.actions})
 
-proc delivery*(r: Recorder; episode: string; k: int; delivered: bool; detail = "") =
+proc deliveryIntent*(r: Recorder; episode: string; k: int; intervention: string;
+                     isPlacebo = false; runId = ""; eventId = "") =
+  ## Write-ahead delivery intent keyed by idempotency key `episode:k`.
+  ## An intent without a matching `delivery` record replays as AMBIGUOUS.
   r.requireEpisode(episode)
-  r.write(%*{"rec": "delivery", "episode": episode, "k": k, "delivered": delivered, "detail": detail})
+  var rec = %*{"rec": "delivery.intent", "episode": episode, "k": k,
+               "idempotencyKey": episode & ":" & $k, "intervention": intervention}
+  if isPlacebo: rec["placebo"] = %true
+  addAnchor(rec, runId, eventId)
+  r.write(rec)
+
+proc delivery*(r: Recorder; episode: string; k: int; delivered: bool; detail = "";
+               isPlacebo = false; messageChars = -1; runId = ""; eventId = "") =
+  r.requireEpisode(episode)
+  var rec = %*{"rec": "delivery", "episode": episode, "k": k, "delivered": delivered, "detail": detail}
+  if isPlacebo or messageChars >= 0 or runId.len > 0 or eventId.len > 0:
+    rec["idempotencyKey"] = %(episode & ":" & $k)
+  if isPlacebo: rec["placebo"] = %true
+  if messageChars >= 0: rec["messageChars"] = %messageChars
+  addAnchor(rec, runId, eventId)
+  r.write(rec)
 
 proc outcome*(r: Recorder; episode, name: string; value: JsonNode; k = -1) =
   ## Any writer (typically the evaluator's own recorder) may add outcomes.
@@ -191,17 +222,33 @@ type
     esInterrupted = "INTERRUPTED"           ## no end, owner proven dead (crash)
     esOwnerUnknown = "OWNER_STATUS_UNKNOWN" ## no end, liveness cannot be established
 
+  DeliveryStatus* = enum
+    dsNotApplicable = "NOT_APPLICABLE"
+    dsNotAttempted = "NOT_ATTEMPTED"        ## assigned, no delivery.intent or delivery (crash before inject)
+    dsAmbiguous = "AMBIGUOUS"               ## delivery.intent recorded without a result (never silently retry)
+    dsDelivered = "DELIVERED"               ## delivery recorded with delivered=true
+    dsFailed = "FAILED"                     ## delivery recorded with delivered=false
+
+  EventAnchor* = object
+    runId*: string
+    eventId*: string
+
   PointRow* = object
     k*, histT*: int
     histHead*: string
     arm*: Arm
     q*, p*, u*: float
     features*: JsonNode
+    runId*, eventId*: string
     closed*: bool
     closeReason*: string     ## "length" | "episode-end" | "" (still open / crash-censored)
     closeActions*: int
+    deliveryIntentRecorded*: bool
+    deliveryIdempotencyKey*: string
+    deliveryPlacebo*: bool
     deliveryRecorded*: bool
     delivered*: bool
+    deliveryStatus*: DeliveryStatus
 
   EpisodeSummary* = object
     episode*, task*, family*, owner*, seed*: string
@@ -210,6 +257,9 @@ type
     status*: EpisodeStatus
     obs*, turns*, actions*, ineligible*: int
     points*: seq[PointRow]
+    pointAnchors*: seq[EventAnchor]
+    actionAnchors*: seq[EventAnchor]
+    turnAnchors*: seq[EventAnchor]
     endReason*: string
     outcomes*: seq[JsonNode]
 
@@ -227,7 +277,7 @@ type
     pending: Option[WindowClose]   ## replay closed a window; its record must come next
     ended: bool                    ## episode.end seen
 
-const KnownExpRecs = ["episode.start", "obs", "point", "window.close", "delivery", "outcome", "episode.end"]
+const KnownExpRecs = ["episode.start", "obs", "point", "window.close", "delivery.intent", "delivery", "outcome", "episode.end"]
 
 proc isNum(n: JsonNode): bool = n != nil and n.kind in {JInt, JFloat}
 proc near(a, b: float): bool = abs(a - b) <= FloatTol
@@ -295,8 +345,9 @@ proc scanExperimentContent*(content: string; alive: Liveness): ExpScan =
               dj{"windowLen"} != nil and dj["windowLen"].kind == JInt and
               dj{"intervention"} != nil and dj["intervention"].kind == JString):
         reject("design fields missing or mistyped")
+      let placeboFlag = dj.hasKey("placebo") and dj["placebo"].kind == JBool and dj["placebo"].getBool
       let d = Design(q: dj["q"].getFloat, k0: dj["k0"].getInt, windowLen: dj["windowLen"].getInt,
-                     intervention: dj["intervention"].getStr)
+                     intervention: dj["intervention"].getStr, placebo: placeboFlag)
       let dbad = validDesign(d)
       if dbad.len > 0: reject("invalid design: " & dbad)
       eps[epId] = EpState(seedVal: seedVal, elig: initEligibility(d.eligibilityCfg), head: GenesisHead,
@@ -324,11 +375,16 @@ proc scanExperimentContent*(content: string; alive: Liveness): ExpScan =
       if h != r["h"].getStr: reject("obs t=" & $r["t"].getInt & ": history chain mismatch")
       st.head = h
       inc st.s.obs
+      let anchor = EventAnchor(
+        runId: (if r.hasKey("run") and r["run"].kind == JString: r["run"].getStr else: ""),
+        eventId: (if r.hasKey("eventId") and r["eventId"].kind == JString: r["eventId"].getStr else: ""))
       if kind == "turn":
         inc st.s.turns
+        if anchor.runId.len > 0 or anchor.eventId.len > 0: st.s.turnAnchors.add anchor
         st.elig.onTurnCompleted()
       else:
         inc st.s.actions
+        if anchor.runId.len > 0 or anchor.eventId.len > 0: st.s.actionAnchors.add anchor
         st.pending = st.elig.onToolAction()
 
     of "point":
@@ -337,6 +393,9 @@ proc scanExperimentContent*(content: string; alive: Liveness): ExpScan =
       if r["histT"].getInt != st.s.obs or r["histHead"].getStr != st.head:
         reject("point history reference (t=" & $r["histT"].getInt &
                ") does not match the observations before it (t=" & $st.s.obs & ")")
+      let anchor = EventAnchor(
+        runId: (if r.hasKey("run") and r["run"].kind == JString: r["run"].getStr else: ""),
+        eventId: (if r.hasKey("eventId") and r["eventId"].kind == JString: r["eventId"].getStr else: ""))
       let replayed = st.elig.check()
       if not r["eligible"].getBool:
         need("reason", {JString})
@@ -345,6 +404,7 @@ proc scanExperimentContent*(content: string; alive: Liveness): ExpScan =
         if r["reason"].getStr != $replayed:
           reject("ineligibility reason '" & r["reason"].getStr & "', replay says '" & $replayed & "'")
         inc st.s.ineligible
+        if anchor.runId.len > 0 or anchor.eventId.len > 0: st.s.pointAnchors.add anchor
         continue
       if replayed != inNone:
         reject("point recorded eligible, but replay says " & $replayed & " (lockout violated)")
@@ -363,8 +423,11 @@ proc scanExperimentContent*(content: string; alive: Liveness): ExpScan =
          not near(r["p"].getFloat, a.p):
         reject("point k=" & $k & ": assignment does not re-derive from the seed")
       discard st.elig.openWindow()
+      if anchor.runId.len > 0 or anchor.eventId.len > 0: st.s.pointAnchors.add anchor
+      let initDeliv = if arm == armRedirect or st.s.design.placebo: dsNotAttempted else: dsNotApplicable
       st.s.points.add PointRow(k: k, histT: st.s.obs, histHead: st.head, arm: arm, q: a.q, p: a.p, u: a.u,
-                               features: r{"features"})
+                               features: r{"features"}, runId: anchor.runId, eventId: anchor.eventId,
+                               deliveryStatus: initDeliv)
 
     of "window.close":
       need("k", {JInt}); need("reason", {JString}); need("actions", {JInt})
@@ -388,14 +451,49 @@ proc scanExperimentContent*(content: string; alive: Liveness): ExpScan =
       st.s.points[k].closeReason = reason
       st.s.points[k].closeActions = acts
 
+    of "delivery.intent":
+      need("k", {JInt}); need("idempotencyKey", {JString}); need("intervention", {JString})
+      let k = r["k"].getInt
+      if k < 0 or k >= st.s.points.len: reject("delivery.intent for unknown point " & $k)
+      let wantKey = epId & ":" & $k
+      if r["idempotencyKey"].getStr != wantKey:
+        reject("delivery.intent idempotencyKey '" & r["idempotencyKey"].getStr & "', expected '" & wantKey & "'")
+      let isPlacebo = r.hasKey("placebo") and r["placebo"].kind == JBool and r["placebo"].getBool
+      if st.s.points[k].arm == armContinue:
+        if not (isPlacebo and st.s.design.placebo):
+          reject("delivery.intent recorded for a CONTINUE point without placebo")
+      elif isPlacebo:
+        reject("placebo delivery.intent recorded for a REDIRECT point")
+      if st.s.points[k].deliveryIntentRecorded:
+        reject("duplicate delivery.intent for point " & $k & " (never silently retry)")
+      if st.s.points[k].deliveryRecorded:
+        reject("delivery.intent after delivery result for point " & $k)
+      st.s.points[k].deliveryIntentRecorded = true
+      st.s.points[k].deliveryIdempotencyKey = wantKey
+      st.s.points[k].deliveryPlacebo = isPlacebo
+      st.s.points[k].deliveryStatus = dsAmbiguous
+
     of "delivery":
       need("k", {JInt}); need("delivered", {JBool})
       let k = r["k"].getInt
       if k < 0 or k >= st.s.points.len: reject("delivery for unknown point " & $k)
-      if st.s.points[k].arm == armContinue: reject("delivery recorded for a CONTINUE point")
+      let wantKey = epId & ":" & $k
+      if r.hasKey("idempotencyKey"):
+        if r["idempotencyKey"].kind != JString or r["idempotencyKey"].getStr != wantKey:
+          reject("delivery idempotencyKey mismatch for point " & $k)
+      let isPlacebo = r.hasKey("placebo") and r["placebo"].kind == JBool and r["placebo"].getBool
+      if st.s.points[k].arm == armContinue:
+        if not (isPlacebo and st.s.design.placebo):
+          reject("delivery recorded for a CONTINUE point")
+      elif isPlacebo:
+        reject("placebo delivery recorded for a REDIRECT point")
       if st.s.points[k].deliveryRecorded: reject("second delivery record for point " & $k)
       st.s.points[k].deliveryRecorded = true
       st.s.points[k].delivered = r["delivered"].getBool
+      st.s.points[k].deliveryPlacebo = isPlacebo
+      if st.s.points[k].deliveryIdempotencyKey.len == 0:
+        st.s.points[k].deliveryIdempotencyKey = wantKey
+      st.s.points[k].deliveryStatus = if st.s.points[k].delivered: dsDelivered else: dsFailed
 
     of "outcome":
       need("name", {JString})
@@ -452,3 +550,37 @@ proc scanExperiment*(path: string): ExpScan =
     if n == 0: break
     for i in 0 ..< n: content.add buf[i]
   scanExperimentContent(content, liveness)
+
+proc verifyRunAnchor*(scan: ExpScan; episode, runId: string;
+                      stepStartEventIds, toolTerminalEventIds: seq[string]): seq[string] =
+  ## Cross-checks an experiment episode against the run's actual `events/2`
+  ## `step.start` and terminal tool-action event IDs (SPEC-013 Part 2).
+  ## A syntactically valid but incomplete experimental history is detected here.
+  if scan.health == jhCorrupt:
+    result.add "experiment log is CORRUPT"
+  var found = false
+  var ep: EpisodeSummary
+  for e in scan.episodes:
+    if e.episode == episode:
+      ep = e
+      found = true
+      break
+  if not found:
+    result.add "episode '" & episode & "' not found in experiment log"
+    return
+  if ep.pointAnchors.len != stepStartEventIds.len:
+    result.add "incomplete decision opportunities: log has " & $ep.pointAnchors.len &
+      " anchored point(s), run had " & $stepStartEventIds.len & " step.start event(s)"
+  else:
+    for i in 0 ..< stepStartEventIds.len:
+      if ep.pointAnchors[i].runId != runId or ep.pointAnchors[i].eventId != stepStartEventIds[i]:
+        result.add "point anchor #" & $i & " mismatch: log=(" & ep.pointAnchors[i].runId & "," &
+          ep.pointAnchors[i].eventId & ") vs run=(" & runId & "," & stepStartEventIds[i] & ")"
+  if ep.actionAnchors.len != toolTerminalEventIds.len:
+    result.add "incomplete tool action observations: log has " & $ep.actionAnchors.len &
+      " anchored action(s), run had " & $toolTerminalEventIds.len & " terminal tool event(s)"
+  else:
+    for i in 0 ..< toolTerminalEventIds.len:
+      if ep.actionAnchors[i].runId != runId or ep.actionAnchors[i].eventId != toolTerminalEventIds[i]:
+        result.add "action anchor #" & $i & " mismatch: log=(" & ep.actionAnchors[i].runId & "," &
+          ep.actionAnchors[i].eventId & ") vs run=(" & runId & "," & toolTerminalEventIds[i] & ")"

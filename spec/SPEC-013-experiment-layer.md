@@ -1,8 +1,6 @@
-# SPEC-013 — Experiment layer (Malyutka-RC-02, part 1)
+# SPEC-013 — Experiment layer (Malyutka-RC-02, parts 1 & 2)
 
-**Status:** part 1 implemented, pilot design frozen (recorder, randomizer, eligibility, trial coordinator); not yet wired into
-the guidance loop. Parts 2–3 (intervention delivery, evaluator, pilot runner) are specified below as
-interfaces only.
+**Status:** parts 1 and 2 implemented (recorder, randomizer, eligibility, trial coordinator, frozen `REDIRECT-v1` / `PLACEBO-v1` intervention delivery, write-ahead delivery intent/result separation, `events/2` run anchoring, opt-in `core.nim` + CLI wiring, and `malyutka experiment` inspector). Part 3 (evaluator, pilot runner) remains specified below as interfaces only.
 
 ## Goals
 
@@ -34,7 +32,8 @@ feasibility and variance, not a controller comparison.
 | `randomizer.nim` | Counter-based draw `u = mix(seed, episode, k)`, `REDIRECT iff u < q`; seeds as 16 hex digits |
 | `eligibility.nim` | Pure state: warm-up `k0` turns, symmetric outcome window of `windowLen` tool actions, censoring at episode end |
 | `event_recorder.nim` | `exp/1` log writer (journal framing, CRC, per-writer sequence, fdatasync, liveness lock) and strict replay scanner |
-| `trial.nim` | One episode, write-ahead order: check → draw → durable point record → open window → return arm |
+| `trial.nim` | One episode, write-ahead order: check → draw → durable point record → open window → return arm; idempotency tracking for delivery attempts |
+| `redirect.nim` | Frozen `REDIRECT-v1` and matched neutral `PLACEBO-v1` harness-labelled messages, write-ahead `delivery.intent` → inject → `delivery` protocol |
 
 Design (fixed per study, recorded in every `episode.start`):
 
@@ -74,7 +73,8 @@ the journal). One JSON record per line, framed `"\n" & json & "\n"`, each with `
 | `obs` | `t, kind: turn\|action, data, h` | owner |
 | `point` | `eligible, histT, histHead` and either `reason` or `k, arm, q, p, u, x, intervention [, features]` | owner |
 | `window.close` | `k, reason: length\|episode-end, actions` | owner |
-| `delivery` | `k, delivered, detail` (REDIRECT points only) | owner |
+| `delivery.intent` | `k, idempotencyKey, intervention [, placebo, run, eventId]` (write-ahead before injection) | owner |
+| `delivery` | `k, delivered, detail [, idempotencyKey, placebo, messageChars, run, eventId]` | owner |
 | `outcome` | `name, value [, k]` | any writer (the evaluator) |
 | `episode.end` | `reason` | owner |
 
@@ -111,27 +111,15 @@ assignment without the harness.
 
 ## Tests and mutants
 
-`tests/test_experiment.nim`: 33 tests, no model or agent loop. 21 mutants were run; 20 are caught.
-One survives as equivalent: opening the window before writing the point record. When the write fails
-the trial is disabled and never reads its eligibility state again, so the order is unobservable; the
-write-ahead order is kept so the state is never ahead of the log.
+`tests/test_experiment.nim`: 40 tests (33 Part 1 unit/replay/forgery tests + 7 Part 2 delivery-intent/AMBIGUOUS/placebo/`runAgent` wiring/run-anchoring/early-termination/authority-invariance tests), plus 3 end-to-end CLI checks in `tests/integration.sh`. 21 Part 1 mutants were run; 20 are caught (one equivalent survivor: opening the window before writing the point record, kept in write-ahead order).
 
 ## Rollout
 
-1. **Part 1 (this change):** the four modules and their tests.
-2. **Part 2:** wire `trial.nim` into `core.nim` behind an opt-in flag; `redirect.nim` injects the frozen
-   `REDIRECT-v1` text as a harness-labelled message at `step.start` and records `delivery`; neutral
-   placebo support with matched delivery mechanics and token burden. The experiment hooks must not
-   touch the policy kernel, the journal or the approval path. Requirements carried from review:
-   - *Assignment is not delivery.* A crash after the point record is durable but before injection leaves an
-     assigned, undelivered point. Record a delivery intent and its result separately, keyed by an
-     idempotency key (episode, k); an intent without a result is AMBIGUOUS and is never silently retried.
-   - *Early termination is explicit.* A window cut short by success, failure or exit is closed
-     `episode-end` with the episode's end reason and the attempts actually seen (part 1 already records
-     this); analysis must not pad the window or score missing attempts as failures.
-   - *Replay is anchored to the run.* Each `obs` and `point` carries the `events/2` run id and event id it
-     came from, so the experiment log can be cross-checked against the run's actual decision opportunities;
-     a syntactically valid but incomplete experimental history must be detectable as incomplete.
+1. **Part 1 (implemented):** `randomizer.nim`, `eligibility.nim`, `event_recorder.nim`, `trial.nim`, and 33 tests.
+2. **Part 2 (implemented):** wired `trial.nim` into `core.nim` behind opt-in `--experiment` CLI flags and added `malyutka experiment [--log:PATH] [--json]`; `redirect.nim` injects frozen `REDIRECT-v1` (and optional matched neutral `PLACEBO-v1` on `CONTINUE` points via `--experiment-placebo`) as a harness-labelled `rUser` message at `step.start` without touching the policy kernel, journal, or approval path:
+   - *Assignment is not delivery:* `delivery.intent` (write-ahead) and `delivery` (result) are logged separately keyed by `idempotencyKey = episode:k`; a crash after `point` replays `NOT_ATTEMPTED`, a crash after `delivery.intent` replays `AMBIGUOUS`, and duplicate intents are suppressed in-memory and rejected as `CORRUPT` on replay (never silently retried).
+   - *Early termination is explicit:* every exit path (`answered`, `halt:repetition`, `halt:context`, `halt:maxSteps`, `error`) calls `trial.finish`, closing any open window with `window.close(reason="episode-end", actions=actualSeen)` without padding; executed, denied, and cancelled tool attempts all count toward windows.
+   - *Replay is anchored to the run:* `obs` and `point` records carry `(run, eventId)` from `events/2`; `verifyRunAnchor` cross-checks the experiment log against actual `step.start` and terminal tool event IDs to catch syntactically valid but incomplete histories.
 3. **Part 3:** `evaluator.nim` (reference-diff proximity within the window, independent test outcome; the
    reference patch lives outside the workspace and the agent's tools), task admission checks (environment
    builds, bug reproduces, reference fix passes), pilot runner and summary report (task attrition, eligible

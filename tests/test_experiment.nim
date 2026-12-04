@@ -2,9 +2,9 @@
 ## lockout (E2), write-ahead decisions (E3), strict replay of the log (E4).
 ## No model, provider or agent loop is involved anywhere in this file.
 
-import std/[json, options, os, strutils, unittest]
-import malyutka/journal
-import malyutka/experiment/[randomizer, eligibility, event_recorder, trial]
+import std/[asyncdispatch, json, options, os, strutils, unittest]
+import malyutka/[types, provider, tools, events, config, journal, core]
+import malyutka/experiment/[randomizer, eligibility, event_recorder, trial, redirect]
 
 let scratch = getTempDir() / ("malyutka-exp-test-" & $getCurrentProcessId())
 removeDir(scratch)
@@ -434,5 +434,244 @@ suite "E4 forgeries that pass the CRC are caught by replay":
         r["t"] = %17; r["kind"] = %"turn"; r["data"] = newJObject(); r["h"] = %"00000000"
         return true)
     check scan(path).problemsMention("belongs to")
+
+type
+  ScriptedExpProvider = ref object of Provider
+    script: seq[ModelAction]
+    idx: int
+    seenMessages*: seq[seq[Message]]
+
+method next(p: ScriptedExpProvider; messages: seq[Message]; schemas: JsonNode): Future[ModelAction] {.async.} =
+  p.seenMessages.add messages
+  if p.idx < p.script.len:
+    result = p.script[p.idx]
+    inc p.idx
+  else:
+    result = ModelAction(kind: makFinal, text: "done")
+
+proc findEpisodeForArm(target: Arm; k = 0; q = 0.5): string =
+  for i in 0 ..< 200:
+    let ep = "p2-ep-" & $i
+    if assign(Seed, ep, k, q).arm == target: return ep
+  doAssert false, "unreachable"
+
+suite "SPEC-013 part 2: frozen interventions, delivery intent/result separation, placebo":
+  test "frozen REDIRECT-v1 and PLACEBO-v1 specs have matched length and unknown ids fail closed":
+    let rSpec = interventionSpec(RedirectV1Id)
+    let pSpec = interventionSpec(PlaceboV1Id)
+    check not rSpec.isPlacebo and pSpec.isPlacebo
+    check abs(rSpec.text.len - pSpec.text.len) <= 20
+    check knownIntervention(RedirectV1Id) and knownIntervention(PlaceboV1Id)
+    check not knownIntervention("REDIRECT-v99")
+    expect ExperimentError: discard interventionSpec("REDIRECT-v99")
+    let msgTxt = formatInterventionMessage(rSpec, "ep-1", 0)
+    check "[malyutka:harness-note id=REDIRECT-v1 key=ep-1:0]" in msgTxt
+
+  test "assignment is not delivery: crash after point replays NOT_ATTEMPTED; crash after intent replays AMBIGUOUS":
+    let ep = findEpisodeForArm(armRedirect)
+    # 1) Crash after pointAssigned, before delivery.intent -> NOT_ATTEMPTED
+    let p1 = freshLog()
+    let r1 = openRecorder(p1)
+    let t1 = startTrial(r1, ep, "t", "f", Seed, Design(q: 0.5, k0: 0, windowLen: 2, intervention: RedirectV1Id))
+    let d1 = t1.decide()
+    check d1.randomized and d1.arm == armRedirect
+    r1.close()
+    let s1 = scan(p1)
+    check s1.health == jhOk and s1.episodes[0].points[0].deliveryStatus == dsNotAttempted
+
+    # 2) Crash after delivery.intent, before delivery result -> AMBIGUOUS (never silently retried)
+    let p2 = freshLog()
+    let r2 = openRecorder(p2)
+    let t2 = startTrial(r2, ep, "t", "f", Seed, Design(q: 0.5, k0: 0, windowLen: 2, intervention: RedirectV1Id))
+    let d2 = t2.decide()
+    check d2.randomized and d2.arm == armRedirect
+    r2.failAfter(3)   # allow episode.start(1), point(2), delivery.intent(3); fail delivery result(4)
+    var msgs: seq[Message]
+    let dlv = deliverIntervention(t2, msgs, d2.k, d2.arm, runId = "9M14-test", eventId = "9M14-test-0001")
+    check dlv.attempted and dlv.delivered and t2.disabled
+    r2.close()
+    let s2 = scan(p2)
+    check s2.health == jhOk
+    check s2.episodes[0].points[0].deliveryIntentRecorded
+    check not s2.episodes[0].points[0].deliveryRecorded
+    check s2.episodes[0].points[0].deliveryStatus == dsAmbiguous
+
+  test "write-ahead delivery.intent failure prevents injection; duplicate intent or bad key is CORRUPT":
+    let ep = findEpisodeForArm(armRedirect)
+    let p1 = freshLog()
+    let r1 = openRecorder(p1)
+    let t1 = startTrial(r1, ep, "t", "f", Seed, Design(q: 0.5, k0: 0, windowLen: 2, intervention: RedirectV1Id))
+    let d1 = t1.decide()
+    r1.failAfter(0)   # delivery.intent itself cannot be made durable
+    var msgs: seq[Message]
+    let dlv = deliverIntervention(t1, msgs, d1.k, d1.arm)
+    check not dlv.attempted and not dlv.delivered and msgs.len == 0 and t1.disabled
+    r1.close()
+
+    # Duplicate delivery.intent in log is CORRUPT (never silently retried)
+    let p2 = freshLog()
+    let r2 = openRecorder(p2)
+    let t2 = startTrial(r2, ep, "t", "f", Seed, Design(q: 0.5, k0: 0, windowLen: 2, intervention: RedirectV1Id))
+    let d2 = t2.decide()
+    var msgs2: seq[Message]
+    let first = deliverIntervention(t2, msgs2, d2.k, d2.arm)
+    check first.delivered and msgs2.len == 1
+    let second = deliverIntervention(t2, msgs2, d2.k, d2.arm)
+    check not second.attempted and msgs2.len == 1   # suppressed by idempotency guard
+    # Forge a second delivery.intent directly into the log -> CORRUPT
+    r2.deliveryIntent(ep, d2.k, RedirectV1Id)
+    r2.close()
+    check scan(p2).problemsMention("delivery.intent")
+
+    # Mismatched idempotencyKey is CORRUPT
+    let p3 = freshLog()
+    let r3 = openRecorder(p3)
+    let t3 = startTrial(r3, ep, "t", "f", Seed, Design(q: 0.5, k0: 0, windowLen: 2, intervention: RedirectV1Id))
+    let d3 = t3.decide()
+    var msgs3: seq[Message]
+    discard deliverIntervention(t3, msgs3, d3.k, d3.arm)
+    t3.finish("answered")
+    r3.close()
+    rewrite(p3, proc(r: JsonNode): bool =
+      if r["rec"].getStr == "delivery.intent":
+        r["idempotencyKey"] = %"wrong:99"
+        return true)
+    check scan(p3).problemsMention("idempotencyKey")
+
+  test "neutral placebo delivers PLACEBO-v1 on CONTINUE only when design.placebo is true":
+    let ep = findEpisodeForArm(armContinue)
+    let p = freshLog()
+    let rec = openRecorder(p)
+    let t = startTrial(rec, ep, "t", "f", Seed,
+                       Design(q: 0.5, k0: 0, windowLen: 2, intervention: RedirectV1Id, placebo: true))
+    let d = t.decide()
+    check d.randomized and d.arm == armContinue
+    var msgs: seq[Message]
+    let dlv = deliverIntervention(t, msgs, d.k, d.arm, runId = "9M14-plac", eventId = "9M14-plac-0002")
+    check dlv.delivered and dlv.isPlacebo and dlv.interventionId == PlaceboV1Id
+    check msgs.len == 1 and PlaceboV1Text in msgs[0].content
+    t.finish("answered")
+    rec.close()
+    let s = scan(p)
+    check s.health == jhOk
+    check s.episodes[0].points[0].deliveryStatus == dsDelivered
+    check s.episodes[0].points[0].deliveryPlacebo
+
+suite "SPEC-013 part 2: core.nim wiring, run anchoring, early termination, authority invariance":
+  test "runAgent injects REDIRECT-v1 at step.start, anchors every point/action to events/2, and catches drops":
+    let ep = findEpisodeForArm(armRedirect)
+    let path = freshLog()
+    let rec = openRecorder(path)
+    defer: rec.close()
+    let d = Design(q: 0.5, k0: 0, windowLen: 2, intervention: RedirectV1Id)
+    let t = startTrial(rec, ep, "task-redir", "coding", Seed, d, %*{"run": ep})
+
+    var stepIds, toolIds: seq[string]
+    var sawPointEv, sawDeliveryEv = false
+    let sink: EventSink = proc(kind: string; payload: JsonNode) =
+      let id = payload["id"].getStr
+      case kind
+      of "step.start": stepIds.add id
+      of "tool.result", "tool.cancelled": toolIds.add id
+      of "policy.decision":
+        if payload["verdict"].getStr != "ALLOW": toolIds.add id
+      of "experiment.point": sawPointEv = true
+      of "experiment.delivery": sawDeliveryEv = true
+      else: discard
+
+    let p = ScriptedExpProvider(name: "scripted", script: @[
+      ModelAction(kind: makToolCalls, calls: @[ToolCall(id: "c1", name: "echo", args: %*{"text": "a"})]),
+      ModelAction(kind: makToolCalls, calls: @[ToolCall(id: "c2", name: "echo", args: %*{"text": "b"})]),
+      ModelAction(kind: makFinal, text: "all done"),
+    ])
+    var cfg = defaultConfig()
+    cfg.maxSteps = 8
+    cfg.contextWindow = 0
+    let res = waitFor runAgent(p, "test task", cfg, registry = toolsFor(cfg), sink = sink,
+                               runId = ep, trial = t)
+    check res.halt == hrFinal and res.answer == "all done"
+    check validateTranscript(res.messages) == ""
+    check sawPointEv and sawDeliveryEv
+    # Provider received the frozen REDIRECT-v1 harness-labelled message on step 0
+    var foundRedir = false
+    for m in p.seenMessages[0]:
+      if m.role == rUser and RedirectV1Text in m.content and "[malyutka:harness-note" in m.content:
+        foundRedir = true
+    check foundRedir
+
+    let sc = scanExperiment(path)
+    check sc.health == jhOk and sc.episodes.len == 1
+    let sum = sc.episodes[0]
+    check sum.status == esComplete and sum.endReason == "answered"
+    check sum.turns == 2 and sum.actions == 2
+    check sum.points.len >= 1 and sum.points[0].deliveryStatus == dsDelivered
+    check sum.points[0].closed and sum.points[0].closeReason == "length" and sum.points[0].closeActions == 2
+    # Run anchor cross-check passes on complete trace
+    check verifyRunAnchor(sc, ep, ep, stepIds, toolIds).len == 0
+    # Mutant: an incomplete history (extra step.start or tool event missing from exp log) is detected!
+    check verifyRunAnchor(sc, ep, ep, stepIds & @[ep & "-9999"], toolIds).len > 0
+    check verifyRunAnchor(sc, ep, ep, stepIds, toolIds & @[ep & "-9998"]).len > 0
+    check verifyRunAnchor(sc, ep, "9M14-wrong", stepIds, toolIds).len > 0
+
+  test "early termination (repetition halt) counts denied & cancelled attempts and censors open window explicitly":
+    let ep = findEpisodeForArm(armRedirect)
+    let path = freshLog()
+    let rec = openRecorder(path)
+    defer: rec.close()
+    let d = Design(q: 0.5, k0: 0, windowLen: 5, intervention: RedirectV1Id)
+    let t = startTrial(rec, ep, "task-rep", "coding", Seed, d)
+
+    # First call: unknown tool (DENY -> counts as 1 action); next two: repeated echo -> halt:repetition (cancelled counts!)
+    let p = ScriptedExpProvider(name: "scripted", script: @[
+      ModelAction(kind: makToolCalls, calls: @[ToolCall(id: "c1", name: "nonexistent", args: newJObject())]),
+      ModelAction(kind: makToolCalls, calls: @[ToolCall(id: "c2", name: "echo", args: %*{"text": "dup"})]),
+      ModelAction(kind: makToolCalls, calls: @[ToolCall(id: "c3", name: "echo", args: %*{"text": "dup"})]),
+    ])
+    var cfg = defaultConfig()
+    cfg.maxSteps = 8
+    cfg.repeatLimit = 2
+    cfg.contextWindow = 0
+    let res = waitFor runAgent(p, "rep task", cfg, registry = toolsFor(cfg), runId = ep, trial = t)
+    check res.halt == hrRepetition
+    check validateTranscript(res.messages) == ""
+
+    let sc = scanExperiment(path)
+    check sc.health == jhOk and sc.episodes.len == 1
+    let sum = sc.episodes[0]
+    check sum.status == esComplete and sum.endReason == "halt:repetition"
+    # Window of len 5 saw 3 actual attempts (1 denied + 1 executed + 1 cancelled), explicitly censored without padding!
+    check sum.points.len == 1
+    check sum.points[0].closed and sum.points[0].closeReason == "episode-end"
+    check sum.points[0].closeActions == 3
+
+  test "experiment failure mid-run never blocks agent or alters policy denials (E3 + authority invariance)":
+    let ep = findEpisodeForArm(armRedirect)
+    let path = freshLog()
+    let rec = openRecorder(path)
+    defer: rec.close()
+    let d = Design(q: 0.5, k0: 0, windowLen: 3, intervention: RedirectV1Id)
+    let t = startTrial(rec, ep, "task-fail", "coding", Seed, d)
+    rec.failAfter(0)   # first experiment write inside runAgent fails
+
+    var sawDegraded = false
+    var sawDeny = false
+    let sink: EventSink = proc(kind: string; payload: JsonNode) =
+      if kind == "experiment.degraded": sawDegraded = true
+      if kind == "policy.decision" and payload["verdict"].getStr == "DENY": sawDeny = true
+
+    let p = ScriptedExpProvider(name: "scripted", script: @[
+      ModelAction(kind: makToolCalls, calls: @[ToolCall(id: "c1", name: "shell", args: %*{"command": "id"})]),
+      ModelAction(kind: makFinal, text: "survived"),
+    ])
+    var cfg = defaultConfig()
+    cfg.allowShell = false
+    cfg.contextWindow = 0
+    let res = waitFor runAgent(p, "fail-safe task", cfg, registry = toolsFor(cfg),
+                               sink = sink, runId = ep, trial = t)
+    check res.halt == hrFinal and res.answer == "survived"
+    check t.disabled and sawDegraded and sawDeny
+    # No intervention injected because point record was not durable
+    for m in p.seenMessages[0]:
+      check RedirectV1Text notin m.content
 
 removeDir(scratch)
