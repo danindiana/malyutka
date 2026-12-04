@@ -4,6 +4,7 @@
 
 import std/[asyncdispatch, json, os, strutils, sysrand, tables, times]
 import ./[types, provider, tools, policy, events, sandbox, journal, approval, memory, latch, compact]
+import ./experiment/[randomizer, trial, redirect]
 
 type
   HaltReason* = enum hrFinal, hrMaxSteps, hrRepetition, hrContext
@@ -91,7 +92,7 @@ proc runAgentBody(p: Provider; task: string; cfg: AgentConfig;
                sandboxProbe: SandboxProbe; scopeProbe: SandboxProbe;
                journal: Journal; approver: Approver; latch: LatchStore;
                history: seq[Message]; checkpoint: Checkpoint;
-               archive: ArchiveProc): Future[RunResult] {.async.} =
+               archive: ArchiveProc; trial: Trial): Future[RunResult] {.async.} =
   let em = newEmitter(runId, sink)
   result.runId = runId
   var names = newJArray()
@@ -207,7 +208,31 @@ proc runAgentBody(p: Provider; task: string; cfg: AgentConfig;
   var missStreak = 0    # consecutive ASKs no latched mandate covered
 
   for step in 0 ..< cfg.maxSteps:
-    discard em.emit("step.start", %*{"step": step})
+    let stepEventId = em.emit("step.start", %*{"step": step})
+    if trial != nil and not trial.disabled:
+      # SPEC-013 Part 2: decision opportunity at step.start; holds no authority
+      # and never touches the policy kernel, journal or approvals.
+      let dec = trial.decide(
+        features = %*{"step": step, "messages": result.messages.len},
+        runId = runId, eventId = stepEventId)
+      if trial.disabled:
+        discard em.emit("experiment.degraded", %*{"reason": trial.failure, "causedBy": stepEventId})
+      elif dec.randomized:
+        discard em.emit("experiment.point", %*{"episode": trial.episode, "eligible": true,
+          "k": dec.k, "arm": $dec.arm, "causedBy": stepEventId})
+        if dec.arm == armRedirect or (dec.arm == armContinue and trial.placebo):
+          let dlv = deliverIntervention(trial, result.messages, dec.k, dec.arm,
+                                        runId = runId, eventId = stepEventId)
+          discard em.emit("experiment.delivery", %*{"episode": trial.episode, "k": dec.k,
+            "idempotencyKey": dlv.idempotencyKey, "intervention": dlv.interventionId,
+            "placebo": dlv.isPlacebo, "attempted": dlv.attempted,
+            "delivered": dlv.delivered, "messageChars": dlv.messageChars,
+            "detail": dlv.detail, "causedBy": stepEventId})
+          if trial.disabled:
+            discard em.emit("experiment.degraded", %*{"reason": trial.failure, "causedBy": stepEventId})
+      else:
+        discard em.emit("experiment.point", %*{"episode": trial.episode, "eligible": false,
+          "reason": $dec.reason, "causedBy": stepEventId})
     if cfg.contextWindow > 0:
       # Invariant 10: compaction is observable (event + archive written BEFORE the
       # messages leave the prompt) and never silent. Every failure continues
@@ -248,6 +273,7 @@ proc runAgentBody(p: Provider; task: string; cfg: AgentConfig;
         result.answer = "Halted: " & why
         result.halt = hrContext
         result.messages.add msg(rAssistant, result.answer)
+        if trial != nil: trial.finish("halt:context")
         reap()
         save("halted")
         return
@@ -257,6 +283,7 @@ proc runAgentBody(p: Provider; task: string; cfg: AgentConfig;
       discard em.emit("agent.final", %*{"step": step, "text": action.text})
       result.answer = action.text
       result.halt = hrFinal
+      if trial != nil: trial.finish("answered")
       reap()
       save("answered")
       return
@@ -288,13 +315,17 @@ proc runAgentBody(p: Provider; task: string; cfg: AgentConfig;
         # Protocol completeness: every call in this turn, including the one
         # that tripped the halt, receives exactly one terminal result.
         for rest in calls[ci .. ^1]:
-          discard em.emit("tool.cancelled", %*{"callId": rest.id, "name": rest.name,
+          let cancelId = em.emit("tool.cancelled", %*{"callId": rest.id, "name": rest.name,
             "reason": "run halted: repetition"})
+          if trial != nil:
+            trial.toolAction(%*{"callId": rest.id, "tool": rest.name, "outcome": "cancelled"},
+                             runId = runId, eventId = cancelId)
           result.messages.add toolMsg(rest.id, rest.name, "CANCELLED: run halted (" & why & ")")
         discard em.emit("agent.halt", %*{"reason": "repetition", "detail": why, "causedBy": proposedId})
         result.answer = "Halted: " & why
         result.halt = hrRepetition
         result.messages.add msg(rAssistant, result.answer)
+        if trial != nil: trial.finish("halt:repetition")
         reap()
         save("halted")
         return
@@ -388,10 +419,13 @@ proc runAgentBody(p: Provider; task: string; cfg: AgentConfig;
           if d.verdict == vAllow:
             d = Decision(eventId: decisionId, verdict: vDeny, effect: d.effect,
                          policyId: "journal", reason: "decision not durable: " & e.msg)
-      discard em.emit("policy.decision", %*{"verdict": $d.verdict, "effect": $d.effect,
+      let decEventId = em.emit("policy.decision", %*{"verdict": $d.verdict, "effect": $d.effect,
         "policy": d.policyId, "reason": d.reason, "causedBy": proposedId}, id = d.eventId)
 
       if d.verdict != vAllow:
+        if trial != nil:
+          trial.toolAction(%*{"callId": call.id, "tool": call.name, "outcome": "denied",
+                              "policy": d.policyId}, runId = runId, eventId = decEventId)
         result.messages.add toolMsg(call.id, call.name,
           "DENIED by " & d.policyId & ": " & d.reason)
         continue
@@ -407,9 +441,14 @@ proc runAgentBody(p: Provider; task: string; cfg: AgentConfig;
         r = ToolResult(ok: false, output: "NOT EXECUTED: confinement unavailable: " & e.msg, exitCode: -1)
       except CatchableError as e:
         r = ToolResult(ok: false, output: "ERROR: " & e.msg, exitCode: -1)
-      discard em.emit("tool.result", %*{"name": call.name, "ok": r.ok, "exitCode": r.exitCode,
+      let resEventId = em.emit("tool.result", %*{"name": call.name, "ok": r.ok, "exitCode": r.exitCode,
         "truncated": r.truncated, "timedOut": r.timedOut, "bytes": r.output.len,
         "causedBy": d.eventId, "preview": r.preview})
+      if trial != nil:
+        trial.toolAction(%*{"callId": call.id, "tool": call.name,
+                            "outcome": (if executed: "executed" else: "not_executed"),
+                            "ok": r.ok, "exitCode": r.exitCode, "timedOut": r.timedOut},
+                         runId = runId, eventId = resEventId)
       if r.eventKind.len > 0:
         discard em.emit(r.eventKind, r.eventPayload)
       if journaled:
@@ -423,12 +462,15 @@ proc runAgentBody(p: Provider; task: string; cfg: AgentConfig;
           discard em.emit("journal.degraded", %*{"action": decisionId, "reason": e.msg})
           r.output.add "\n[malyutka: outcome not journaled: " & e.msg & "]"
       result.messages.add toolMsg(call.id, call.name, r.output)
+    if trial != nil:
+      trial.turnCompleted(%*{"step": step, "calls": calls.len}, runId = runId, eventId = stepEventId)
     save("running")
 
   result.answer = "Stopped: maxSteps reached"
   result.halt = hrMaxSteps
   result.messages.add msg(rAssistant, result.answer)
   discard em.emit("agent.halt", %*{"reason": "maxSteps"})
+  if trial != nil: trial.finish("halt:maxSteps")
   reap()
   save("halted")
 
@@ -442,11 +484,15 @@ proc runAgent*(p: Provider; task: string; cfg: AgentConfig;
                latch: LatchStore = nil;
                history: seq[Message] = @[];
                checkpoint: Checkpoint = nil;
-               archive: ArchiveProc = nil): Future[RunResult] {.async.} =
+               archive: ArchiveProc = nil;
+               trial: Trial = nil): Future[RunResult] {.async.} =
   ## Runs the guidance loop. However it ends (answer, halt, exception), anything a
   ## tool started is killed: invariant 16.
   try:
     result = await runAgentBody(p, task, cfg, registry, layers, sink, runId, sandboxProbe,
-                                scopeProbe, journal, approver, latch, history, checkpoint, archive)
+                                scopeProbe, journal, approver, latch, history, checkpoint,
+                                archive, trial)
   finally:
+    if trial != nil and not trial.ended:
+      trial.finish("error")
     discard shutdownTools(registry)

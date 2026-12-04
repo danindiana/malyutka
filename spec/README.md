@@ -19,7 +19,7 @@ A spec is done when its status is `implemented` **and** its invariant row in
 | [SPEC-010](SPEC-010-mcp-client.md) | MCP client (stdio) | I17 | implemented 0.8.0 |
 | [SPEC-011](SPEC-011-web-access.md) | Web access (search and fetch) | I18 | implemented 0.9.0 |
 | [SPEC-012](SPEC-012-adaptive-learning.md) | External adaptive learning laboratory (MALA-01 v0.1.0) | external (`lab/`, kernel unchanged) | pilot / proposed |
-| [SPEC-013](SPEC-013-experiment-layer.md) | Experiment layer (Malyutka-RC-02) | E1–E5 | part 1 implemented 0.12.0 |
+| [SPEC-013](SPEC-013-experiment-layer.md) | Experiment layer (Malyutka-RC-02) | E1–E5 | parts 1–2 implemented |
 | [SPEC-014](SPEC-014-self-improvement-memory.md) | Self-Improvement Memory (SIM) & Continual RSI (CRSI) | S1–S6 (`lab/`, kernel unchanged) | implemented 0.12.0 (Arm C) |
 
 Template: *Status · Goals · Non-goals · Interface · Invariants · Failure modes · Tests and mutants · Rollout*.

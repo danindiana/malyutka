@@ -1,5 +1,6 @@
 import std/[asyncdispatch, json, os, parseopt, posix, strutils, tables, terminal]
 import malyutka/[types, provider, core, session, events, config, sandbox, journal, approval, memory, latch, tools, web, policy, websetup, trajectory]
+import malyutka/experiment/[randomizer, event_recorder, trial, redirect]
 
 const Version = "0.12.0"
 
@@ -29,6 +30,7 @@ Usage:
   malyutka mandate --approve:ID [--digest:CRC]   Latch a proposed mandate
   malyutka mandate --revoke:ID [--reason:TEXT]   Revoke (never needs approval)
   malyutka mandate --resume:ID                   Re-latch a suspended mandate
+  malyutka experiment [--log:PATH] [--json]      Inspect experiment log health and replayed episodes (SPEC-013)
 
 Options:
   --provider:mock|openai|ollama|vllm   Provider adapter (all but mock are OpenAI-compatible)
@@ -69,6 +71,16 @@ Options:
   --ask-from:B0..B4          Approval layer: effects at or above this class ASK
   --mandates                 Let latched mandates resolve ASKs; adds propose_mandate
   --scope-miss-limit:N       Uncovered ASKs in a row that suspend the latch (default 3, 0=off)
+  --experiment               Opt-in causal experiment layer (SPEC-013 RC-02; never touches policy/journal)
+  --experiment-seed:HEX16    16-char lowercase hex study seed (default: fresh CSPRNG seed)
+  --experiment-q:FLOAT       P(REDIRECT) at eligible points, 0 < q < 1 (default 0.5)
+  --experiment-k0:INT        Warm-up turns before first eligible point (default 3)
+  --experiment-window:INT    Tool actions per outcome window (default 5)
+  --experiment-intervention:ID  Frozen intervention id (default REDIRECT-v1)
+  --experiment-placebo       Deliver matched neutral placebo (PLACEBO-v1) on CONTINUE points
+  --experiment-task:ID       Task identifier recorded in episode.start (default cli)
+  --experiment-family:NAME   Task family recorded in episode.start (default default)
+  --experiment-log:PATH      Experiment log path (default <state>/experiment/experiment.jsonl)
   --config:PATH              JSON config file
 
 Environment:
@@ -395,6 +407,56 @@ proc launchTui(args: seq[string]) =
   stderr.writeLine "malyutka: cannot start " & tui & ": " & $strerror(errno)
   quit(1)
 
+proc experimentCmd() =
+  var logPath = ""
+  var asJson = false
+  let args = commandLineParams()[1 .. ^1]
+  for kind, key, val in getopt(args):
+    if args.len == 0: break
+    if kind != cmdLongOption:
+      stderr.writeLine("error: unexpected argument " & key); quit(2)
+    case key
+    of "log": logPath = val
+    of "json": asJson = true
+    else: stderr.writeLine("error: unknown option --" & key); quit(2)
+  let path = if logPath.len > 0: logPath else: defaultExperimentPath(stateDir())
+  let sc = try: scanExperiment(path)
+           except ExperimentError as e: (stderr.writeLine("error: " & e.msg); quit(5))
+  if asJson:
+    var eps = newJArray()
+    for ep in sc.episodes:
+      var pts = newJArray()
+      for p in ep.points:
+        pts.add %*{"k": p.k, "arm": $p.arm, "q": p.q, "p": p.p, "u": p.u,
+                   "histT": p.histT, "histHead": p.histHead,
+                   "run": p.runId, "eventId": p.eventId,
+                   "closed": p.closed, "closeReason": p.closeReason, "closeActions": p.closeActions,
+                   "deliveryStatus": $p.deliveryStatus, "deliveryPlacebo": p.deliveryPlacebo,
+                   "idempotencyKey": p.deliveryIdempotencyKey}
+      eps.add %*{"episode": ep.episode, "task": ep.task, "family": ep.family,
+                 "seed": ep.seed, "status": $ep.status, "endReason": ep.endReason,
+                 "design": designJson(ep.design), "turns": ep.turns, "actions": ep.actions,
+                 "ineligible": ep.ineligible, "points": pts,
+                 "pointAnchors": ep.pointAnchors.len, "actionAnchors": ep.actionAnchors.len}
+    echo $(%*{"path": path, "health": $sc.health, "tornLines": sc.tornLines,
+              "problems": sc.problems, "episodes": eps})
+  else:
+    echo "experiment: ", path
+    echo "health:     ", $sc.health
+    for p in sc.problems: echo "  CORRUPT: ", p
+    if sc.tornLines.len > 0: echo "  torn lines: ", sc.tornLines.join(", ")
+    for ep in sc.episodes:
+      echo "  ", ep.episode, "  ", $ep.status, "  task=", ep.task, " family=", ep.family,
+           " seed=", ep.seed, " turns=", ep.turns, " actions=", ep.actions,
+           " points=", ep.points.len, " ineligible=", ep.ineligible,
+           (if ep.endReason.len > 0: " end=" & ep.endReason else: "")
+      for p in ep.points:
+        echo "      k=", p.k, " arm=", $p.arm, " delivery=", $p.deliveryStatus,
+             (if p.deliveryPlacebo: " (placebo)" else: ""),
+             " window=", (if p.closed: p.closeReason & "(" & $p.closeActions & ")" else: "open")
+  if sc.health == jhCorrupt: quit(6)
+  quit(0)
+
 proc main() =
   if paramCount() == 0:
     # bare `malyutka` on a terminal opens the TUI; piped or redirected, it prints the help as before
@@ -418,6 +480,7 @@ proc main() =
   if cmd == "journal": journalCmd()
   if cmd == "sessions": sessionsCmd()
   if cmd == "mandate": mandateCmd()
+  if cmd == "experiment": experimentCmd()
   if cmd in ["-h", "--help", "help"]: usage(); quit(0)
   if cmd != "run": usage(); quit(2)
 
@@ -427,6 +490,15 @@ proc main() =
   var approvalsOffAck = false
   var resumeSpec, soulFlag = ""
   var resumeDespite = false
+  var expEnabled, expPlacebo = false
+  var expSeedStr = ""
+  var expQ = 0.5
+  var expK0 = 3
+  var expWindow = 5
+  var expIntervention = RedirectV1Id
+  var expTask = "cli"
+  var expFamily = "default"
+  var expLogPath = ""
   var p = initOptParser(commandLineParams()[1..^1])
   for kind, key, val in p.getopt():
     if kind == cmdLongOption and key == "config": configPath = val
@@ -474,6 +546,16 @@ proc main() =
         of "ask-from": (cfg.askEnabled = true; cfg.askFrom = parseEffect(val))
         of "mandates": cfg.mandates = true
         of "scope-miss-limit": cfg.scopeMissLimit = parseInt(val)
+        of "experiment": expEnabled = true
+        of "experiment-seed": expSeedStr = val
+        of "experiment-q": expQ = parseFloat(val)
+        of "experiment-k0": expK0 = parseInt(val)
+        of "experiment-window": expWindow = parseInt(val)
+        of "experiment-intervention": expIntervention = val
+        of "experiment-placebo": expPlacebo = true
+        of "experiment-task": expTask = val
+        of "experiment-family": expFamily = val
+        of "experiment-log": expLogPath = val
         of "config": discard
         else: stderr.writeLine("error: unknown option --" & key); quit(2)
       of cmdShortOption:
@@ -514,6 +596,22 @@ proc main() =
     stderr.writeLine("error: --provider-retries must be >= 0"); quit(2)
   if cfg.unconfinedHost and not (cfg.allowShell or cfg.allowMcp or cfg.allowWeb):
     stderr.writeLine("warning: --unconfined-host has no effect without --allow-shell, --mcp, or --web")
+
+  var expDesign: Design
+  var expSeedVal = 0'u64
+  if expEnabled:
+    expDesign = Design(q: expQ, k0: expK0, windowLen: expWindow,
+                       intervention: expIntervention, placebo: expPlacebo)
+    let badDesign = validDesign(expDesign)
+    if badDesign.len > 0:
+      stderr.writeLine("error: invalid experiment design: " & badDesign); quit(2)
+    if not knownIntervention(expIntervention):
+      stderr.writeLine("error: unknown --experiment-intervention '" & expIntervention & "'"); quit(2)
+    if expSeedStr.len > 0:
+      try: expSeedVal = parseSeed(expSeedStr)
+      except RandomizerError as e: stderr.writeLine("error: --experiment-seed: " & e.msg); quit(2)
+    else:
+      expSeedVal = newSeed()
 
   let task = words.join(" ")
   let shellMode = if not cfg.allowShell: "DISABLED"
@@ -577,9 +675,31 @@ proc main() =
       registry["propose_mandate"] = proposeMandateSpec(store, runId)
     let archive: ArchiveProc = proc(dropped: seq[Message]) =
       appendArchive(sessDir / (runId & ".archive.jsonl"), runId, dropped)
+    var expRec: Recorder = nil
+    var expTrial: Trial = nil
+    defer:
+      if expRec != nil: expRec.close()
+    if expEnabled:
+      let expPath = if expLogPath.len > 0: expLogPath else: defaultExperimentPath(stateDir())
+      try:
+        checkJournalPlacement(parentDir(expPath), cfg.cwd)
+      except JournalError as e:
+        stderr.writeLine("malyutka: experiment log placement invalid: " & e.msg); quit(5)
+      try:
+        expRec = openRecorder(expPath, workspace = cfg.cwd, writer = runId)
+        let conds = %*{"run": runId, "provider": cfg.providerName, "model": cfg.model,
+                       "harness": Version, "maxSteps": cfg.maxSteps,
+                       "repeatLimit": cfg.repeatLimit, "placebo": expPlacebo,
+                       "toolsDigest": crc32($wireSchemas(registry))}
+        expTrial = startTrial(expRec, runId, expTask, expFamily, expSeedVal, expDesign, conds)
+      except ExperimentError as e:
+        stderr.writeLine("warning: experiment disabled (run continues unaffected): " & e.msg)
+        if expRec != nil: expRec.close(); expRec = nil
+        expTrial = nil
     let res = waitFor runAgent(makeProvider(cfg), task, cfg, registry = registry, sink = sink,
                                runId = runId, journal = j, approver = approver, latch = store,
-                               history = history, checkpoint = checkpoint, archive = archive)
+                               history = history, checkpoint = checkpoint, archive = archive,
+                               trial = expTrial)
     if cfg.jsonEvents: stderr.writeLine("FINAL: " & res.answer)
     else: stderr.writeLine("\n" & res.answer)
     if res.halt != hrFinal: quit(4)
