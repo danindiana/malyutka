@@ -4,7 +4,7 @@ Structured per `MODEL-SYLLABUS.md` §5.
 
 ## 1. What was implemented
 
-- **Branch / Release:** `v0.12.0` on `main` (zero behavior changes to Malyutka's Nim authority kernel `src/`; all 7 frozen MALA-01 v0.1.0 files remain bit-exact SHA-256 verified).
+- **Branch / Release:** `v0.13.0` on `main` (zero behavior changes to Malyutka's Nim authority kernel `src/`; all 7 frozen MALA-01 v0.1.0 files remain bit-exact SHA-256 verified).
 - **Frozen MALA-01 v0.1.0 baseline (SHA-256 verified):**
   - `spec/SPEC-012-adaptive-learning.md` (indexed in `spec/README.md`)
   - `lab/README.md`, `lab/profile.example.json`, `lab/mala01/{__init__.py,runner.py,tasks.py}`, `lab/tests/test_pilot.py`

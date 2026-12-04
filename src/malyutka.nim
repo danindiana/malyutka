@@ -2,7 +2,7 @@ import std/[asyncdispatch, json, os, parseopt, posix, strutils, tables, terminal
 import malyutka/[types, provider, core, session, events, config, sandbox, journal, approval, memory, latch, tools, web, policy, websetup, trajectory]
 import malyutka/experiment/[randomizer, event_recorder, trial, redirect]
 
-const Version = "0.12.0"
+const Version = "0.13.0"
 
 proc usage() =
   echo """malyutka // 9M14 - Linux-native Nim agent harness (v""" & Version & """)
