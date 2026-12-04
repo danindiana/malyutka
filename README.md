@@ -65,7 +65,7 @@ with its AppArmor restriction active (see the table).
 
 | Evidence | Status |
 |---|---|
-| Offline suites: all 11 Nim unit/invariant/adversarial/latch/session/compaction/process/skills/MCP/web suites + 87 CLI integration + 25 certifier self-tests + 42 Rust TUI tests + 44 external adaptive lab (`lab/`) tests | pass on Nim 2.2.12, Python 3.10/3.12 (CUDA venv), and Rust stable locally (**v0.11.0**); Nim 1.6.14 + 2.2.x + Rust TUI matrices run in CI |
+| Offline suites: all 12 Nim unit/invariant/adversarial/latch/session/compaction/process/skills/MCP/web/experiment suites + 87 CLI integration + 25 certifier self-tests + 42 Rust TUI tests + 44 external adaptive lab (`lab/`) tests | pass on Nim 2.2.12, Python 3.10/3.12 (CUDA venv), and Rust stable locally (**v0.12.0**); Nim 1.6.14 + 2.2.x + Rust TUI matrices run in CI |
 | External adaptive learning lab (`SPEC-012` / `SPEC-014`, `lab/`, MALA-01 v0.1.0 + MALA-02 + SIM/CRSI) | **M0–M12 live-executed** ([report](lab/MILESTONE-REPORT.md), [M1](lab/evidence/M1-LIVE-CERTIFICATION.md), [M2](lab/evidence/M2-DECODING-ABLATION.md), [M4](lab/evidence/M4-OPSD-MATH-REPRO.md), [M5–M10](lab/evidence/M5-M10-GPU-STUDY.md), [M8](lab/evidence/M8-OPERATOR-ABLATION.md), [M11](lab/evidence/M11-CONFIRMATORY-REPORT.md), [M12 SIM/CRSI](lab/evidence/M12-SIM-CRSI-STUDY.md)): 306+ live Ollama + `bwrap` episodes + dual-GPU `Qwen3-1.7B` runs; Arm C Self-Improvement Memory (`arXiv:2611.18856v2`) & Continual RSI (`lab/interventions/sim/`) live-verified; 44/44 lab tests pass |
 | Native Nim 2.x build and tests | pass on CI (Nim 2.2.x, ubuntu-24.04, unprivileged runner) |
 | Nim 2.2.4 semantic check (`nim check`) | 0 diagnostics in Malyutka sources |
