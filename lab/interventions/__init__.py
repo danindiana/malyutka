@@ -1,1 +1,1 @@
-"""M7-M10 interventions: WSP validator, compiled operators, HyperThink, and destination choice."""
+"""M7-M12 interventions: WSP validator, compiled operators, HyperThink, SIM/CRSI (Arm C), and destination choice."""
