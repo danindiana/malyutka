@@ -120,13 +120,13 @@ proc bwrapArgv*(wsPath: string; command: string;
       result.add ["--symlink", expandSymlink(d), d]
     elif dirExists(d):
       result.add ["--ro-bind", d, d]
-  if netrepairDir.len > 0 and dirExists(netrepairDir) and not symlinkExists(netrepairDir):
-    result.add ["--ro-bind", netrepairDir, netrepairDir]
   result.add ["--dev", "/dev",
               "--proc", "/proc",
               "--tmpfs", "/tmp",
-              "--bind-fd", "3", wsPath,
-              "--unshare-all",          # net, pid, ipc, uts, user, cgroup
+              "--bind-fd", "3", wsPath]
+  if netrepairDir.len > 0 and dirExists(netrepairDir) and not symlinkExists(netrepairDir):
+    result.add ["--ro-bind", netrepairDir, netrepairDir]
+  result.add ["--unshare-all",          # net, pid, ipc, uts, user, cgroup
               "--die-with-parent",
               "--new-session",
               "--chdir", wsPath,
