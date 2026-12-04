@@ -107,8 +107,8 @@ proc bwrapArgv*(wsPath: string; command: string;
   ## validated host directory (e.g. /run/netrepair) is mounted read-only so
   ## commands can connect to netrepaird's Unix socket without weakening the
   ## network namespace or exposing any other /run entries.
-  ## ORDER MATTERS: /tmp is mounted before the workspace bind, otherwise a
-  ## workspace located under /tmp is hidden by the tmpfs.
+  ## ORDER MATTERS: /tmp precedes the workspace and netrepair binds, and the
+  ## netrepair bind follows the workspace, so neither mount hides the socket.
   # --clearenv + the same five variables spawnClean already scrubs to: anything the
   # launcher needed in its own environment (systemd-run's bus variables) cannot
   # reach the sandboxed command (invariant 9).

@@ -125,6 +125,8 @@ suite "netrepair: socket validation and sandbox argv":
     for i in 0 ..< withNr.len - 2:
       if withNr[i] == "--ro-bind" and withNr[i + 1] == nrDir and withNr[i + 2] == nrDir:
         found = true
+        check i > withNr.find("--tmpfs")
+        check i > withNr.find("--bind-fd")
     check found
     check "--unshare-all" in withNr
     check not ("--share-net" in withNr)
