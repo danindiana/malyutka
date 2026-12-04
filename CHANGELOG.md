@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.13.0 — experiment layer part 2: intervention delivery, run anchoring, and CLI wiring (SPEC-013)
+
+Wired the Malyutka-RC-02 causal experiment layer (`SPEC-013`, Part 2 — PR #24) into `core.nim` and the CLI strictly behind opt-in flags without modifying the policy kernel, write-ahead journal, approvals, sandbox, or commitment latch:
+
+- **Frozen interventions & write-ahead delivery (`src/malyutka/experiment/redirect.nim`):**
+  - Added frozen `REDIRECT-v1` and matched-burden neutral `PLACEBO-v1` harness-labelled `rUser` messages (`[malyutka:harness-note ...]`).
+  - *Assignment is not delivery:* records durable `delivery.intent` before message injection and `delivery` afterward, keyed by `idempotencyKey = episode:k`. Crashes after `point` replay as `NOT_ATTEMPTED`; crashes after `delivery.intent` replay as `AMBIGUOUS`; duplicate intents are suppressed in-memory and rejected as `CORRUPT` on replay (never silently retried).
+- **Run anchoring & strict replay (`src/malyutka/experiment/event_recorder.nim`, `trial.nim`):**
+  - Anchors `obs`, `point`, `delivery.intent`, and `delivery` records to `(run, eventId)` from `events/2`.
+  - Added `verifyRunAnchor(...)` to cross-check the experiment log against actual `step.start` and terminal tool events so syntactically valid but incomplete histories are caught, while preserving backward compatibility with Part 1 logs.
+- **Opt-in `core.nim` & CLI wiring (`src/malyutka/core.nim`, `src/malyutka.nim`):**
+  - `runAgent(..., trial = nil)` calls `decide` + `deliverIntervention` at `step.start`, `toolAction` on every terminal tool attempt (executed, denied, and cancelled), `turnCompleted` after each turn, and `finish` on every exit path (`answered`, `halt:repetition`, `halt:context`, `halt:maxSteps`, `error`) so open windows close explicitly (`episode-end`) without padding.
+  - Added opt-in `--experiment` CLI flags (`--experiment-seed`, `--experiment-q`, `--experiment-k0`, `--experiment-window`, `--experiment-intervention`, `--experiment-placebo`, `--experiment-task`, `--experiment-family`, `--experiment-log`) and the `malyutka experiment [--log:PATH] [--json]` inspector.
+- **Tests:** 40 tests in `tests/test_experiment.nim` (+7 Part 2 suites), 90 CLI integration checks in `tests/integration.sh` (+3 experiment CLI checks), 44 lab tests, and 42 Rust TUI tests; 0 `nim check` diagnostics.
+
 ## 0.12.0 — Self-Improvement Memory & CRSI (SPEC-014), experiment layer part 1 (SPEC-013), and M1–M12 live adaptive lab studies
 
 ### Self-Improvement Memory & Continual Recursive Self-Improvement (`SPEC-014`, Arm C)
