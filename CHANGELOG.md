@@ -1,16 +1,29 @@
 # Changelog
 
-## Unreleased: experiment layer, part 1 (SPEC-013)
+## 0.12.0 — Self-Improvement Memory & CRSI (SPEC-014), experiment layer part 1 (SPEC-013), and M1–M12 live adaptive lab studies
 
-- New `src/malyutka/experiment/`: a reproducible micro-randomization layer for the Malyutka-RC-02 pilot.
-  `randomizer.nim` (counter-based seeded draws, logged probabilities), `eligibility.nim` (warm-up and a
-  **symmetric** outcome-window lockout: every eligible point opens a window whatever its arm),
-  `event_recorder.nim` (`exp/1` log on the journal's framing, CRC, sequence, fdatasync and liveness lock,
-  plus a strict replay that re-derives eligibility, history references and assignments) and `trial.nim`
-  (write-ahead order; a failing log disables the trial and never blocks the agent).
-- Not wired into the guidance loop yet; no change to the policy kernel, journal, approvals or tools.
-- New invariants **E1–E4** enforced, **E5** reserved. Tests: 33 new, no model involved; 21 mutants, 20
-  caught, one equivalent survivor documented in SPEC-013.
+### Self-Improvement Memory & Continual Recursive Self-Improvement (`SPEC-014`, Arm C)
+Implemented Yu et al., *Self-Improvement Memory Enables Continual Recursive Self-Improvement* (`arXiv:2611.18856v2`) inside Malyutka's external adaptive laboratory (`lab/interventions/sim/`) without modifying the Nim authority kernel or frozen MALA-01 v0.1.0 files:
+
+- **Self-Improvement Memory (`lab/interventions/sim/memory.py`):** `malyutka-sim/1` JSON store implementing Eq. (2)–(3) and Appendix D.1–D.3 (`next_id`, `carried_from`, `aliases`, `problems[].attempts[]`), pure update operator $U(\mathcal{M}_t, \emptyset) = \mathcal{M}_t$, deterministic merging of identical normalized root causes with transitive alias resolution, all four memory conditions (`cold_start`, `harness_transfer`, `problem_only`, `full_sim`), complete untruncated prompt rendering with all 8 Appendix D.2 guidance rules, and workspace-disjoint/symlink-safe persistence.
+- **Evolvable advisory harness & `ExecutionGatingInterlock` (`lab/interventions/sim/harness.py`, `lab/evaluation/decoding_proxy.py`):** Content-addressed, diffable `HarnessConfig` with fail-closed authority validation (`S1`) and hard deadlock caps (`max_rejections <= 3`, `S5`); `ExecutionGatingInterlock` (Cases 0/A/B/C/D: terminal/infeasibility errors, empty replies, insufficient shell executions, unverified file writes), feasibility-vs-optimality notices, step-budget triggers, and head-and-tail tool-output truncation; backwards-compatible `response_hook` on `LoopbackDecodingProxy` that re-queries the same local policy model (never fabricating tool calls) and sums exact token telemetry across follow-ups.
+- **CRSI Proposer–Evaluator–Selector engine (`lab/interventions/sim/optimizer.py`, `lab/interventions/sim/run_crsi_study.py`):** Enforces strict evolve / held-out split isolation (`S2`) and pre-evaluation `ChangeManifest` freezing (`S3`); provides `OllamaLLMProposer`, `RuleBasedProposer`, two-stage `TwoStageSelector` (pre-execution screening + post-execution selection), 4-condition CRSI ablations, model generation chains, shared-harness `S1`/`S2` synthesis, source-retention tracking, `--resume-source-dir`, and Arm C `CandidateRegistry` export (`S6`).
+- **Paired continuation statistics (`lab/interventions/sim/stats.py`):** Pure-stdlib exact paired $t$-test, exact 95% $t$-CI, exact two-sided Wilcoxon signed-rank test (average ranks for ties + $2^n$ enumeration, Appendix C.4), and Cohen's $d_z$, verified against Table 3 of `arXiv:2611.18856v2`.
+- **Live M12 pilot (`lab/evidence/M12-SIM-CRSI-STUDY.md`):** ~77 live `./malyutka` + `bwrap` + local Ollama episodes (`MALA-01 qwen3.5:2b` Source RSI `75% → 100%` held-out → `MALA-02 qwen3.5:4b` 4-condition CRSI), including live Stage-1 pre-execution screening catching an invalid `max_steps=32` proposal before spending rollouts.
+
+### Experiment layer, part 1 (`SPEC-013`, PR #18)
+- New `src/malyutka/experiment/`: reproducible micro-randomization layer for the Malyutka-RC-02 pilot (`randomizer.nim`, `eligibility.nim` with symmetric outcome-window lockout, `event_recorder.nim` `exp/1` log with journal framing/CRC/sequence/fdatasync/liveness lock + strict replay, and `trial.nim` write-ahead coordinator).
+- Not wired into the guidance loop yet; no change to the policy kernel, journal, approvals, or tools.
+- New invariants **E1–E4** enforced, **E5** reserved. 33 Nim tests (`tests/test_experiment.nim`); 20/21 mutants caught (1 equivalent survivor documented in `SPEC-013`).
+
+### Adaptive learning laboratory M1–M11 live GPU & sealed-holdout studies (`lab/`)
+- Completed M1 GPU 4-model live certification and 16-episode Qwen3.5 (`0.8b`/`2b`/`4b`) scaling baseline (`lab/evidence/M1-LIVE-CERTIFICATION.md`).
+- Added loopback decoding telemetry proxy (`lab/evaluation/decoding_proxy.py`) and live M2 decoding/stopping ablation (`lab/evidence/M2-DECODING-ABLATION.md`: Arm `B1` lifted `qwen3.5:2b` `37.5% → 87.5%`, `p=0.031`, `-42%` wall time).
+- Added independent 6-family 48-task multi-file MALA-02 coding suite & read-only `bwrap` runner (`lab/evaluation/coding_suite.py`, `coding_runner.py`), live M8 gated operator ablation (`lab/evidence/M8-OPERATOR-ABLATION.md`), dual-GPU `Qwen3-1.7B` OPSD/SDPO/WSP/adapter/retention studies (`lab/evidence/M4-OPSD-MATH-REPRO.md`, `lab/evidence/M5-M10-GPU-STUDY.md`), and untouched 18-task sealed-holdout confirmatory study (`lab/evidence/M11-CONFIRMATORY-REPORT.md`: `B1` doubled `qwen3.5:4b` accuracy `4/18 → 8/18`, `-23%` wall/tokens, `0` regressions; fail-closed operator-only promotion gate).
+
+### CI & testing
+- Fixed systemd scope OOM termination race in memory-limit tests (PR #21).
+- Verification: all 12 Nim test suites + 87 CLI integration checks + 25 certifier self-tests + 13 `m2_live_check` self-tests + 42 Rust TUI tests + 44 external adaptive lab tests (`7/7` frozen MALA-01 SHA-256 checksums intact).
 
 ## 0.11.0 — external adaptive learning laboratory (MALA-01 v0.1.0, M0–M11)
 
