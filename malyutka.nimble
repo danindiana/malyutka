@@ -20,3 +20,4 @@ task test, "Run tests":
   exec "nim c -r --hints:off --path:src tests/test_latch.nim"
   exec "nim c -r --hints:off --path:src tests/test_experiment.nim"
   exec "nim c -r --hints:off --path:src tests/test_netrepair.nim"
+  exec "nim c -r --hints:off --path:src tests/test_sysinfo.nim"

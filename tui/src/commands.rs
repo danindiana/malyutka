@@ -7,6 +7,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/provider", "set provider: mock|openai|ollama|vllm"),
     ("/baseurl", "set provider base URL"),
     ("/shell", "toggle --allow-shell for next runs"),
+    ("/host", "toggle --unconfined-host (host shell, asks before B4 calls)"),
     ("/undo", "drop the last turn (resume from the one before)"),
     ("/retry", "undo the last turn and run its prompt again"),
     ("/sessions", "list saved sessions"),
@@ -32,7 +33,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/personality", "concise|teacher|kawaii|terse-ops"),
     (
         "/tools",
-        "toggle files|shell|memory|process|skills|mcp|web|netrepair tools",
+        "toggle files|shell|sysinfo|memory|process|skills|mcp|web|netrepair|host",
     ),
     ("/skin", "open the skin selector, or /skin <name>"),
     ("/skins", "open the skin selector"),

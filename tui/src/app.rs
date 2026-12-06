@@ -31,12 +31,14 @@ pub struct Config {
     pub base_url: String,
     pub allow_shell: bool,
     pub allow_files: bool,
+    pub allow_sysinfo: bool,
     pub allow_memory: bool,
     pub allow_process: bool,
     pub allow_skills: bool,
     pub allow_mcp: bool,
     pub allow_web: bool,
     pub allow_netrepair: bool,
+    pub unconfined_host: bool,
     pub personality: String,
     pub context_window: Option<u64>,
     pub compress_next: bool,
@@ -205,6 +207,7 @@ impl App {
         for (on, flag) in [
             (self.cfg.allow_shell, "--allow-shell"),
             (self.cfg.allow_files, "--allow-files"),
+            (self.cfg.allow_sysinfo, "--allow-sysinfo"),
             (self.cfg.allow_memory, "--allow-memory"),
             (self.cfg.allow_process, "--allow-process"),
             (self.cfg.allow_skills, "--skills"),
@@ -215,6 +218,11 @@ impl App {
             if on {
                 args.push(flag.to_string());
             }
+        }
+        if self.cfg.unconfined_host {
+            args.push("--unconfined-host".to_string());
+            // In the TUI, unconfined host shell commands (B4) always prompt in the approval modal.
+            args.push("--ask-from:B4".to_string());
         }
         if let Some(n) = self.cfg.context_window {
             args.push(format!("--context-window:{n}"));
@@ -555,6 +563,13 @@ impl App {
                 "netrepair unavailable: {}",
                 e.s("reason")
             ))),
+            "sysinfo.queried" => {
+                if self.cfg.verbose {
+                    let bytes = e.payload.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0);
+                    self.items
+                        .push(Item::Note(format!("sysinfo: {} ({bytes} bytes)", e.s("topic"))));
+                }
+            }
             "mcp.connected" => {
                 let server = e.s("server");
                 let n = e.payload.get("tools").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -839,12 +854,14 @@ mod tests {
                 base_url: String::new(),
                 allow_shell: false,
                 allow_files: false,
+                allow_sysinfo: false,
                 allow_memory: false,
                 allow_process: false,
                 allow_skills: false,
                 allow_mcp: false,
                 allow_web: false,
                 allow_netrepair: false,
+                unconfined_host: false,
                 personality: String::new(),
                 context_window: None,
                 compress_next: false,
@@ -944,12 +961,14 @@ mod picker_tests {
                 base_url: String::new(),
                 allow_shell: false,
                 allow_files: false,
+                allow_sysinfo: false,
                 allow_memory: false,
                 allow_process: false,
                 allow_skills: false,
                 allow_mcp: false,
                 allow_web: false,
                 allow_netrepair: false,
+                unconfined_host: false,
                 personality: String::new(),
                 context_window: None,
                 compress_next: false,
@@ -1335,5 +1354,28 @@ mod picker_tests {
         assert!(!a.run_args("x").contains(&"--allow-netrepair".to_string()));
         a.cfg.allow_netrepair = true;
         assert!(a.run_args("x").contains(&"--allow-netrepair".to_string()));
+    }
+
+    #[test]
+    fn sysinfo_and_unconfined_host_flags() {
+        let mut a = app();
+        let base = a.run_args("x");
+        assert!(!base.contains(&"--allow-sysinfo".to_string()));
+        assert!(!base.contains(&"--unconfined-host".to_string()));
+        assert!(!base.contains(&"--ask-from:B4".to_string()));
+        a.cfg.allow_sysinfo = true;
+        a.cfg.allow_shell = true;
+        a.cfg.unconfined_host = true;
+        let args = a.run_args("count files");
+        assert!(args.contains(&"--allow-sysinfo".to_string()));
+        assert!(args.contains(&"--allow-shell".to_string()));
+        assert!(args.contains(&"--unconfined-host".to_string()));
+        assert!(args.contains(&"--ask-from:B4".to_string()));
+        a.cfg.verbose = true;
+        a.on_event(ev(
+            "sysinfo.queried",
+            serde_json::json!({"topic": "inodes", "bytes": 420}),
+        ));
+        assert!(matches!(a.items.last(), Some(Item::Note(t)) if t.contains("sysinfo: inodes")));
     }
 }

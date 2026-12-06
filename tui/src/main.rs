@@ -23,35 +23,51 @@ USAGE: malyutka-tui [OPTIONS]
   --model <name>
   --base-url <url>
   --ollama [url]          use local Ollama (default $OLLAMA_HOST or 127.0.0.1:11434)
-  --allow-shell           allow the sandboxed shell tool
-  --allow-files           allow read_file/search_files/write_file/patch/todo (workspace only)
-  --skills                enable skills_list / skill_view / skill_save (save asks)
+  --allow-shell / --no-shell
+                          sandboxed shell tool (default ON when bwrap sandbox probe succeeds)
+  --allow-files / --no-files
+                          workspace file tools: list_files/read_file/search_files/write_file/patch/todo (default ON)
+  --allow-sysinfo / --no-sysinfo
+                          read-only host/workspace sysinfo: OS, CPU, RAM, df -i inodes, workspace stats (default ON)
+  --skills / --no-skills  skills_list / skill_view / skill_save (default ON; save asks)
   --web / --no-web        web_fetch + web_search (default ON in the TUI; every call asks; needs malyutka_web + libssl;
                           /websetup starts a local SearXNG so search needs no key)
   --allow-netrepair / --no-netrepair
                           enable host network repair via netrepaird Unix socket (default ON when /run/netrepair/netrepair.sock exists;
                           diag/help read-only, repair verbs ask)
   --mcp                   connect the MCP servers in <state>/mcp.json (sandboxed, every call asks)
-  --allow-process         enable the background process tool (sandboxed, max 4)
-  --allow-memory          enable the memory tool and inject memory.md
+  --allow-process / --no-process
+                          background process tool (default ON when sandbox is available, max 4)
+  --allow-memory / --no-memory
+                          memory tool and inject memory.md (default ON)
+  --unconfined-host       WAIVER: run shell on host instead of bwrap (default OFF; B4 calls ask in modal)
   --personality <name>    concise | teacher | kawaii | terse-ops
   --context-window <n>    model context size in tokens (compaction starts at 75%)
   -h, --help";
 
-fn parse_args() -> Result<(Config, String), String> {
+struct ParsedArgs {
+    cfg: Config,
+    skin: String,
+    explicit_shell: bool,
+    explicit_process: bool,
+}
+
+fn parse_args_from<I: IntoIterator<Item = String>>(args: I) -> Result<ParsedArgs, String> {
     let mut cfg = Config {
         bin: std::env::var("MALYUTKA_BIN").unwrap_or_default(),
         provider: String::new(),
         model: String::new(),
         base_url: String::new(),
-        allow_shell: false,
-        allow_files: false,
-        allow_memory: false,
-        allow_process: false,
-        allow_skills: false,
+        allow_shell: true,
+        allow_files: true,
+        allow_sysinfo: true,
+        allow_memory: true,
+        allow_process: true,
+        allow_skills: true,
         allow_mcp: false,
         allow_web: true, // every web call still asks; --no-web turns the tools off
         allow_netrepair: std::path::Path::new("/run/netrepair/netrepair.sock").exists(),
+        unconfined_host: false,
         personality: String::new(),
         context_window: None,
         compress_next: false,
@@ -59,7 +75,9 @@ fn parse_args() -> Result<(Config, String), String> {
         statusbar: true,
     };
     let mut skin = "default".to_string();
-    let mut it = std::env::args().skip(1);
+    let mut explicit_shell = false;
+    let mut explicit_process = false;
+    let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut val = |n: &str| it.next().ok_or(format!("{n} needs a value"));
         match a.as_str() {
@@ -72,16 +90,40 @@ fn parse_args() -> Result<(Config, String), String> {
             "--provider" => cfg.provider = val("--provider")?,
             "--model" => cfg.model = val("--model")?,
             "--base-url" => cfg.base_url = val("--base-url")?,
-            "--allow-shell" => cfg.allow_shell = true,
+            "--allow-shell" => {
+                cfg.allow_shell = true;
+                explicit_shell = true;
+            }
+            "--no-shell" => {
+                cfg.allow_shell = false;
+                explicit_shell = true;
+            }
             "--allow-files" => cfg.allow_files = true,
+            "--no-files" => cfg.allow_files = false,
+            "--allow-sysinfo" => cfg.allow_sysinfo = true,
+            "--no-sysinfo" => cfg.allow_sysinfo = false,
             "--allow-memory" => cfg.allow_memory = true,
-            "--allow-process" => cfg.allow_process = true,
+            "--no-memory" => cfg.allow_memory = false,
+            "--allow-process" => {
+                cfg.allow_process = true;
+                explicit_process = true;
+            }
+            "--no-process" => {
+                cfg.allow_process = false;
+                explicit_process = true;
+            }
             "--skills" => cfg.allow_skills = true,
+            "--no-skills" => cfg.allow_skills = false,
             "--mcp" => cfg.allow_mcp = true,
             "--web" => cfg.allow_web = true,
             "--no-web" => cfg.allow_web = false,
             "--allow-netrepair" | "--netrepair" => cfg.allow_netrepair = true,
             "--no-netrepair" => cfg.allow_netrepair = false,
+            "--unconfined-host" => {
+                cfg.unconfined_host = true;
+                cfg.allow_shell = true;
+                explicit_shell = true;
+            }
             "--personality" => cfg.personality = val("--personality")?,
             "--context-window" => {
                 cfg.context_window = Some(
@@ -104,7 +146,23 @@ fn parse_args() -> Result<(Config, String), String> {
             "malyutka".into()
         };
     }
-    Ok((cfg, skin))
+    Ok(ParsedArgs {
+        cfg,
+        skin,
+        explicit_shell,
+        explicit_process,
+    })
+}
+
+fn parse_args() -> Result<ParsedArgs, String> {
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn sandbox_available(doctor: &[(String, String)]) -> bool {
+    doctor
+        .iter()
+        .find(|(k, _)| k == "sandbox")
+        .is_some_and(|(_, v)| v.contains("OK"))
 }
 
 fn doctor_info(bin: &str) -> Vec<(String, String)> {
@@ -306,24 +364,33 @@ fn run_command(app: &mut App, line: &str, tx: &Sender<Msg>) {
             match arg {
                 "files" => app.cfg.allow_files = !app.cfg.allow_files,
                 "shell" => app.cfg.allow_shell = !app.cfg.allow_shell,
+                "sysinfo" => app.cfg.allow_sysinfo = !app.cfg.allow_sysinfo,
                 "memory" => app.cfg.allow_memory = !app.cfg.allow_memory,
                 "process" => app.cfg.allow_process = !app.cfg.allow_process,
                 "skills" => app.cfg.allow_skills = !app.cfg.allow_skills,
                 "mcp" => app.cfg.allow_mcp = !app.cfg.allow_mcp,
                 "web" => app.cfg.allow_web = !app.cfg.allow_web,
                 "netrepair" => app.cfg.allow_netrepair = !app.cfg.allow_netrepair,
+                "host" => {
+                    app.cfg.unconfined_host = !app.cfg.unconfined_host;
+                    if app.cfg.unconfined_host {
+                        app.cfg.allow_shell = true;
+                    }
+                }
                 _ => {}
             }
             app.note(format!(
-                "tools: files={} shell={} memory={} process={} skills={} mcp={} web={} netrepair={}   (toggle: /tools files|shell|memory|process|skills|mcp|web|netrepair)",
+                "tools: files={} shell={} sysinfo={} memory={} process={} skills={} mcp={} web={} netrepair={} host={}   (toggle: /tools files|shell|sysinfo|memory|process|skills|mcp|web|netrepair|host)",
                 app.cfg.allow_files,
                 app.cfg.allow_shell,
+                app.cfg.allow_sysinfo,
                 app.cfg.allow_memory,
                 app.cfg.allow_process,
                 app.cfg.allow_skills,
                 app.cfg.allow_mcp,
                 app.cfg.allow_web,
-                app.cfg.allow_netrepair
+                app.cfg.allow_netrepair,
+                app.cfg.unconfined_host
             ));
         }
         "/model" | "/models" if arg.is_empty() => open_picker(app),
@@ -349,12 +416,26 @@ fn run_command(app: &mut App, line: &str, tx: &Sender<Msg>) {
             app.cfg.allow_shell = !app.cfg.allow_shell;
             app.note(format!(
                 "shell {}",
-                if app.cfg.allow_shell {
-                    "allowed (sandboxed)"
-                } else {
+                if !app.cfg.allow_shell {
                     "off"
+                } else if app.cfg.unconfined_host {
+                    "allowed (HOST UNCONFINED, asks)"
+                } else {
+                    "allowed (sandboxed)"
                 }
             ));
+        }
+        "/host" => {
+            app.cfg.unconfined_host = !app.cfg.unconfined_host;
+            if app.cfg.unconfined_host {
+                app.cfg.allow_shell = true;
+                app.items.push(Item::Warn(
+                    "UNCONFINED HOST MODE ON: shell commands run directly on the host (no bwrap). Every B4 host shell command will prompt for approval."
+                        .into(),
+                ));
+            } else {
+                app.note("unconfined host mode off (shell returns to bwrap sandbox)");
+            }
         }
         "/skin" | "/skins" if arg.is_empty() => {
             let skins = Skin::all();
@@ -699,7 +780,12 @@ fn run_loop(
 }
 
 fn main() {
-    let (cfg, skin_name) = match parse_args() {
+    let ParsedArgs {
+        mut cfg,
+        skin: skin_name,
+        explicit_shell,
+        explicit_process,
+    } = match parse_args() {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{e}");
@@ -714,7 +800,33 @@ fn main() {
         std::process::exit(2);
     });
     let doctor = doctor_info(&cfg.bin);
+    let mut sandbox_degraded = false;
+    if !cfg.unconfined_host && !sandbox_available(&doctor) {
+        if cfg.allow_shell && !explicit_shell {
+            cfg.allow_shell = false;
+            sandbox_degraded = true;
+        }
+        if cfg.allow_process && !explicit_process {
+            cfg.allow_process = false;
+            sandbox_degraded = true;
+        }
+    }
     let mut app = App::new(cfg, skin, doctor);
+    if sandbox_degraded {
+        app.items.push(Item::Warn(
+            "sandbox unavailable — shell/process defaulted off (files, sysinfo, web still active). Run /doctor for details, or /host for approval-gated host shell."
+                .into(),
+        ));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let home = std::env::var("HOME").ok().map(std::path::PathBuf::from);
+        if cwd == std::path::Path::new("/") || home.as_deref() == Some(cwd.as_path()) {
+            app.items.push(Item::Warn(format!(
+                "current directory ({}) is blocked by the workspace guard; cd into a project directory before running tasks.",
+                cwd.display()
+            )));
+        }
+    }
     if app.cfg.allow_web && !state_dir().join("web.json").exists() && !runner::loopback_up(18888) {
         app.note("web search: no SearXNG found at 127.0.0.1:18888. Type /websetup to start one (needs docker; no account or key), or configure a backend in web.json.");
     }
@@ -749,12 +861,14 @@ mod key_tests {
                 base_url: String::new(),
                 allow_shell: false,
                 allow_files: false,
+                allow_sysinfo: false,
                 allow_memory: false,
                 allow_process: false,
                 allow_skills: false,
                 allow_mcp: false,
                 allow_web: false,
                 allow_netrepair: false,
+                unconfined_host: false,
                 personality: String::new(),
                 context_window: None,
                 compress_next: false,
@@ -891,5 +1005,58 @@ mod key_tests {
             &tx,
         );
         assert!(a.picker.is_none());
+    }
+
+    #[test]
+    fn default_args_enable_core_capabilities_and_opt_outs_work() {
+        let parsed = parse_args_from(Vec::<String>::new()).unwrap();
+        assert!(parsed.cfg.allow_shell);
+        assert!(parsed.cfg.allow_files);
+        assert!(parsed.cfg.allow_sysinfo);
+        assert!(parsed.cfg.allow_memory);
+        assert!(parsed.cfg.allow_process);
+        assert!(parsed.cfg.allow_skills);
+        assert!(parsed.cfg.allow_web);
+        assert!(!parsed.cfg.unconfined_host);
+        assert!(!parsed.explicit_shell);
+
+        let off = parse_args_from(vec![
+            "--no-shell".into(),
+            "--no-files".into(),
+            "--no-sysinfo".into(),
+            "--no-memory".into(),
+            "--no-process".into(),
+            "--no-skills".into(),
+            "--no-web".into(),
+            "--no-netrepair".into(),
+        ])
+        .unwrap();
+        assert!(!off.cfg.allow_shell);
+        assert!(!off.cfg.allow_files);
+        assert!(!off.cfg.allow_sysinfo);
+        assert!(!off.cfg.allow_memory);
+        assert!(!off.cfg.allow_process);
+        assert!(!off.cfg.allow_skills);
+        assert!(!off.cfg.allow_web);
+        assert!(!off.cfg.allow_netrepair);
+        assert!(off.explicit_shell);
+
+        let host = parse_args_from(vec!["--unconfined-host".into()]).unwrap();
+        assert!(host.cfg.unconfined_host);
+        assert!(host.cfg.allow_shell);
+        assert!(host.explicit_shell);
+    }
+
+    #[test]
+    fn host_command_toggles_unconfined_mode_with_warning() {
+        let (tx, _rx) = mpsc::channel();
+        let mut a = test_app_with_picker(&[]);
+        a.picker = None;
+        run_command(&mut a, "/host", &tx);
+        assert!(a.cfg.unconfined_host);
+        assert!(a.cfg.allow_shell);
+        assert!(matches!(a.items.last(), Some(Item::Warn(w)) if w.contains("UNCONFINED HOST MODE ON")));
+        run_command(&mut a, "/host", &tx);
+        assert!(!a.cfg.unconfined_host);
     }
 }

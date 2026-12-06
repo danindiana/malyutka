@@ -35,6 +35,8 @@ const
   MaxSearchHits = 200
   MaxSearchBytes = 32 * 1024
   MaxSearchDepth = 64
+  MaxListEntries = 500
+  MaxListBytes = 32 * 1024
   MaxPatchFile = 1024 * 1024
   MaxTodoItems = 50
 
@@ -327,6 +329,94 @@ proc searchFilesTool(): ToolProc =
       ToolResult(ok: true, output: (if hits.len == 0: "no matches" else: hits.join("\n")), exitCode: 0)
     except PathError as e: errResult(e)
 
+proc listDirAt(dfd: cint; prefix, glob: string; depth, maxDepth: int; includeHidden: bool;
+               entries: var seq[string]; fileCount, dirCount, bytes: var int; truncated: var bool) =
+  ## Walks directories strictly from `dfd` using openat/O_NOFOLLOW/fdopendir so
+  ## intermediate symlinks and workspace swaps can never escape the workspace.
+  if depth > maxDepth or truncated: return
+  let dupFd = c_openat(dfd, ".", O_RDONLY or O_CLOEXEC or lO_DIRECTORY)
+  if dupFd < 0: return
+  let dp = c_fdopendir(dupFd)
+  if dp == nil:
+    discard posix.close(dupFd)
+    return
+  var names: seq[string]
+  while true:
+    let ent = readdir(dp)
+    if ent == nil: break
+    let name = $cast[cstring](addr ent.d_name[0])
+    if name == "." or name == ".." or name == ".git": continue
+    if not includeHidden and name.startsWith("."): continue
+    names.add name
+  discard closedir(dp)
+  names.sort()
+  for name in names:
+    if truncated: return
+    var st: Stat
+    if c_fstatat(dfd, cstring(name), addr st, lAT_SYMLINK_NOFOLLOW) != 0: continue
+    if S_ISLNK(st.st_mode): continue
+    let rel = if prefix.len > 0: prefix & "/" & name else: name
+    if S_ISDIR(st.st_mode):
+      if glob.len == 0:
+        inc dirCount
+        let line = rel & "/"
+        bytes += line.len + 1
+        entries.add line
+        if entries.len >= MaxListEntries or bytes >= MaxListBytes:
+          truncated = true
+          return
+      if depth < maxDepth:
+        let subFd = c_openat(dfd, cstring(name), O_RDONLY or O_CLOEXEC or lO_NOFOLLOW or lO_DIRECTORY)
+        if subFd >= 0:
+          listDirAt(subFd, rel, glob, depth + 1, maxDepth, includeHidden,
+                    entries, fileCount, dirCount, bytes, truncated)
+          discard posix.close(subFd)
+    elif S_ISREG(st.st_mode):
+      if glob.len > 0 and not matchGlob(name, glob): continue
+      inc fileCount
+      let line = rel & "  (" & $st.st_size & " B)"
+      bytes += line.len + 1
+      entries.add line
+      if entries.len >= MaxListEntries or bytes >= MaxListBytes:
+        truncated = true
+        return
+
+proc listFilesTool(): ToolProc =
+  result = proc(args: JsonNode; cfg: AgentConfig): ToolResult =
+    try:
+      let sub = optStr(args, "path", ".")
+      let glob = optStr(args, "glob")
+      let maxDepth = min(MaxSearchDepth, max(1, optInt(args, "max_depth", 3)))
+      let includeHidden = args.kind == JObject and args.hasKey("include_hidden") and
+                          args["include_hidden"].kind == JBool and args["include_hidden"].getBool
+      let ws = openWorkspace(cfg.cwd)
+      defer: ws.close()
+      var startFd = c_openat(ws.fd, ".", O_RDONLY or O_CLOEXEC or lO_DIRECTORY)
+      if startFd < 0: fail("cannot open workspace: " & $strerror(errno))
+      var prefix = ""
+      if sub notin ["", "."]:
+        let comps = splitRel(sub)
+        prefix = comps.join("/")
+        for c in comps:
+          let next = try: openDirAt(startFd, c, false)
+                     except PathError:
+                       discard posix.close(startFd)
+                       raise
+          discard posix.close(startFd)
+          startFd = next
+      defer: discard posix.close(startFd)
+      var entries: seq[string]
+      var fileCount, dirCount, bytes = 0
+      var truncated = false
+      listDirAt(startFd, prefix, glob, 1, maxDepth, includeHidden,
+                entries, fileCount, dirCount, bytes, truncated)
+      let summary = $fileCount & " file(s), " & $dirCount & " dir(s)" &
+                    (if truncated: " [malyutka: listing truncated]" else: "")
+      let text = if entries.len == 0: "empty (" & summary & ")"
+                 else: entries.join("\n") & "\n--- " & summary
+      ToolResult(ok: true, output: text, exitCode: 0, truncated: truncated)
+    except PathError as e: errResult(e)
+
 proc writeFileTool(): ToolProc =
   result = proc(args: JsonNode; cfg: AgentConfig): ToolResult =
     try:
@@ -390,7 +480,12 @@ proc todoTool(): ToolProc =
 
 proc fileToolProcs*(): seq[tuple[name, description: string; parameters: JsonNode;
                                  ceiling: EffectClass; run: ToolProc]] =
-  @[("read_file", "Read a text file in the workspace (line-numbered).",
+  @[("list_files", "List files and directories inside the workspace (bounded, skips .git and symlinks).",
+     %*{"type": "object", "properties": {"path": {"type": "string"},
+        "max_depth": {"type": "integer", "description": "1-64, default 3"},
+        "glob": {"type": "string"}, "include_hidden": {"type": "boolean"}}},
+     b1LocalReversible, listFilesTool()),
+    ("read_file", "Read a text file in the workspace (line-numbered).",
      %*{"type": "object", "properties": {"path": {"type": "string"},
         "offset": {"type": "integer"}, "limit": {"type": "integer"}}, "required": ["path"]},
      b1LocalReversible, readFileTool()),

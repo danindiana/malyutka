@@ -173,6 +173,8 @@ malyutka mandate --approve:ID [--digest:CRC] | --revoke:ID | --resume:ID
 | `--base-url:URL` | e.g. `http://127.0.0.1:11434` (Ollama) or `http://127.0.0.1:8000` (vLLM) |
 | `--api-key:KEY` | prefer the `MALYUTKA_API_KEY` environment variable |
 | `--allow-shell` | enable the **sandboxed** shell capability |
+| `--allow-sysinfo` | enable read-only host/workspace `sysinfo` tool (OS/kernel, CPU/load, memory, mounted host filesystem space & `df -i` inode counts, workspace file stats; fixed topics, B0) |
+| `--all-tools` | enable the standard local toolset (`--allow-shell`, `--allow-files`, `--allow-sysinfo`, `--allow-process`, `--allow-memory`, `--skills`) |
 | `--allow-netrepair` | enable host network repair via the host `netrepaird` Unix socket (`net_repair` tool + read-only `/run/netrepair` bind mount in the sandbox; no `NET_ADMIN`, no `--share-net`, no other `/run` access; `diag`/`help` run unasked as B0, mutating repair verbs ask as B3; `--netrepair-sock:PATH` overrides the socket path) |
 | `malyutka netrepair [verb]` | talk directly to the host `netrepaird` Unix socket (`help`, `diag`, or a fixed repair verb) |
 | `--web` | enable `web_fetch` (http/https page text) and, when a backend is configured, `web_search` (SearXNG, Brave or Tavily; **every call asks**, except a `trust: allow` SearXNG on loopback; URLs with credentials, private/metadata addresses and denylisted domains are denied outright). Runs through the sandboxed `malyutka_web` helper, so it needs `nimble build` to have produced both binaries and libssl installed; `<state>/web.json` holds the denylist, options and the search backend ([SPEC-011](spec/SPEC-011-web-access.md)) |
@@ -187,7 +189,7 @@ malyutka mandate --approve:ID [--digest:CRC] | --revoke:ID | --resume:ID
 | `--resume:ID\|last` | continue a saved session: its transcript becomes the history, `--resume-despite-unknown` overrides the refusal when its lineage has unresolved actions ([SPEC-003](spec/SPEC-003-sessions-resume.md)) |
 | `--allow-memory` | enable the `memory` tool and inject `<state>/memory.md` (fenced, untrusted) into the system prompt ([SPEC-004](spec/SPEC-004-memory-personality.md)) |
 | `--soul:PATH` | operator persona file (default `<state>/SOUL.md`); `--personality:concise\|teacher\|kawaii\|terse-ops` selects a preset |
-| `--allow-files` | enable `read_file`, `search_files`, `write_file`, `patch`, `todo` (workspace only; see [SPEC-001](spec/SPEC-001-file-tools.md)) |
+| `--allow-files` | enable `list_files`, `read_file`, `search_files`, `write_file`, `patch`, `todo` (workspace only; see [SPEC-001](spec/SPEC-001-file-tools.md)) |
 | `--approvals:deny\|stdin\|tty\|off` | who answers an ASK: nobody (default, fail closed), a JSONL control channel on stdin, the terminal, or everyone (needs `--i-know-approvals-off`; hardline denials still apply). See [SPEC-002](spec/SPEC-002-approvals.md) |
 | `--approval-timeout:SEC` | an unanswered ASK becomes DENY after SEC (default 300) |
 | `--unconfined-host` | **waiver**: run the shell on the host, unsandboxed (logged as `confinement.waived`) |

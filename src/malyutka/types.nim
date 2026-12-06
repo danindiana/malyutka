@@ -95,6 +95,7 @@ type
     personality*: string
     memoryText*: string         ## snapshot of memory.md taken at run start
     allowWeb*: bool             ## web_fetch / web_search through the sandboxed helper (SPEC-011)
+    allowSysinfo*: bool         ## read-only host/workspace sysinfo (OS, CPU, RAM, df -i inodes, workspace)
     allowNetrepair*: bool       ## host network repair via netrepaird Unix socket (fixed verbs)
     netrepairSock*: string      ## Unix socket path; empty = $MALYUTKA_NETREPAIR_SOCK or /run/netrepair/netrepair.sock
     netrepairTimeoutSec*: int   ## per-call netrepaird socket timeout (default 90)
@@ -139,7 +140,7 @@ type
 proc baseConfig*(): AgentConfig =
   ## Defaults with no environment or filesystem input (tests use this).
   AgentConfig(maxSteps: 16, cwd: ".", allowShell: false, allowFiles: false, allowMemory: false,
-    allowSkills: false, allowMcp: false, allowWeb: false,
+    allowSkills: false, allowMcp: false, allowWeb: false, allowSysinfo: false,
     allowNetrepair: false, netrepairSock: "", netrepairTimeoutSec: 90,
     webTimeoutSec: 20, webMaxChars: 15000,
     allowProcess: false, cgroupMode: cmAuto, limitMemoryMb: 2048, limitPids: 512, maxProcesses: 4,

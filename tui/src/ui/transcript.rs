@@ -138,10 +138,35 @@ pub fn banner(app: &App, width: usize) -> Vec<Line<'static>> {
     row("MODEL", or(&app.cfg.model));
     row(
         "SHELL",
-        if app.cfg.allow_shell {
-            "allowed (sandboxed)".into()
-        } else {
+        if !app.cfg.allow_shell {
             "off".into()
+        } else if app.cfg.unconfined_host {
+            "HOST (UNCONFINED, asks)".into()
+        } else {
+            "allowed (sandboxed)".into()
+        },
+    );
+    let mut enabled_tools = vec![];
+    for (on, name) in [
+        (app.cfg.allow_files, "files"),
+        (app.cfg.allow_sysinfo, "sysinfo"),
+        (app.cfg.allow_process, "process"),
+        (app.cfg.allow_memory, "memory"),
+        (app.cfg.allow_skills, "skills"),
+        (app.cfg.allow_web, "web"),
+        (app.cfg.allow_netrepair, "netrepair"),
+        (app.cfg.allow_mcp, "mcp"),
+    ] {
+        if on {
+            enabled_tools.push(name);
+        }
+    }
+    row(
+        "TOOLS",
+        if enabled_tools.is_empty() {
+            "echo only".into()
+        } else {
+            enabled_tools.join(" · ")
         },
     );
     for (k, v) in &app.doctor {
@@ -164,11 +189,14 @@ fn tool_emoji(name: &str) -> &'static str {
     match name {
         "shell" => "💻",
         "echo" => "💬",
+        "list_files" => "📂",
         "read_file" => "📖",
         "write_file" => "📝",
         "patch" => "🔧",
         "search_files" => "🔎",
         "todo" => "📋",
+        "sysinfo" => "🖥️",
+        "net_repair" => "🩺",
         "memory" => "🧠",
         "skills_list" | "skill_view" | "skill_save" => "📚",
         "web_fetch" | "web_search" => "🌐",

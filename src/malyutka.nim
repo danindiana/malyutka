@@ -39,7 +39,9 @@ Options:
   --base-url:URL             e.g. http://127.0.0.1:11434 for Ollama
   --api-key:KEY              API key (prefer MALYUTKA_API_KEY)
   --allow-shell              Enable the shell capability (sandboxed with bubblewrap)
-  --allow-files              Enable read_file/search_files/write_file/patch/todo (workspace only)
+  --allow-files              Enable list_files/read_file/search_files/write_file/patch/todo (workspace only)
+  --allow-sysinfo            Enable read-only host/workspace `sysinfo` tool (OS, CPU, RAM, df -i inodes, workspace)
+  --all-tools                Enable the standard local toolset (shell, files, sysinfo, process, memory, skills)
   --approvals:deny|stdin|tty|off
                              Who answers an ASK (default deny = fail closed). stdin: JSONL
                              control channel (see spec/SPEC-002); off needs --i-know-approvals-off
@@ -542,6 +544,14 @@ proc main() =
         of "api-key": cfg.apiKey = val
         of "allow-shell": cfg.allowShell = true
         of "allow-files": cfg.allowFiles = true
+        of "allow-sysinfo": cfg.allowSysinfo = true
+        of "all-tools":
+          cfg.allowShell = true
+          cfg.allowFiles = true
+          cfg.allowSysinfo = true
+          cfg.allowProcess = true
+          cfg.allowMemory = true
+          cfg.allowSkills = true
         of "allow-memory": cfg.allowMemory = true
         of "skills": cfg.allowSkills = true
         of "web": cfg.allowWeb = true

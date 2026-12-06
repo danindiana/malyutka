@@ -4,7 +4,7 @@
 ## Every Decision names the layer responsible.
 
 import std/[json, strutils]
-import ./[types, urlsafety, netrepair]
+import ./[types, urlsafety, netrepair, sysinfo]
 
 type PolicyLayer* = object
   id*: string
@@ -187,6 +187,16 @@ let netrepairAskLayer* = PolicyLayer(id: "netrepair.ask",
         return (vAsk, "host network repair: " & v)
     (vAllow, ""))
 
+let sysinfoTopicLayer* = PolicyLayer(id: "sysinfo.topic",
+  check: proc(call: ToolCall; cap: Capability; effect: EffectClass;
+              cfg: AgentConfig): tuple[verdict: Verdict, reason: string] =
+    ## Fixed-topic read-only host inspection: unknown topics are DENIED outright.
+    if call.name == "sysinfo":
+      let t = parseSysinfoTopic(call.args)
+      if not isSysinfoTopic(t):
+        return (vDeny, "unknown sysinfo topic: " & t)
+    (vAllow, ""))
+
 proc defaultLayers*(): seq[PolicyLayer] =
   @[confinementLayer, denylistLayer, dangerousLayer, approvalLayer, mcpAskLayer,
-    webUrlLayer, webAskLayer, netrepairAskLayer]
+    webUrlLayer, webAskLayer, netrepairAskLayer, sysinfoTopicLayer]

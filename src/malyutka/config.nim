@@ -74,6 +74,7 @@ proc loadConfig*(path: string; base = defaultConfig()): AgentConfig =
   if j.hasKey("allowShell"): result.allowShell = j["allowShell"].getBool
   if j.hasKey("allowFiles"): result.allowFiles = j["allowFiles"].getBool
   if j.hasKey("allowWeb"): result.allowWeb = j["allowWeb"].getBool
+  if j.hasKey("allowSysinfo"): result.allowSysinfo = j["allowSysinfo"].getBool
   if j.hasKey("allowNetrepair"): result.allowNetrepair = j["allowNetrepair"].getBool
   if j.hasKey("netrepairSock"): result.netrepairSock = j["netrepairSock"].getStr
   if j.hasKey("netrepairTimeoutSec"): result.netrepairTimeoutSec = j["netrepairTimeoutSec"].getInt

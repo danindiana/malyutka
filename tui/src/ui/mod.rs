@@ -63,10 +63,12 @@ pub fn status_text(app: &App, width: usize) -> String {
         } else {
             &app.cfg.provider
         };
-        let shell = if app.cfg.allow_shell {
-            "shell:on"
-        } else {
+        let shell = if !app.cfg.allow_shell {
             "shell:off"
+        } else if app.cfg.unconfined_host {
+            "shell:HOST"
+        } else {
+            "shell:on"
         };
         let mut s = format!(
             " ☤ {model} │ {prov} │ {state} │ ✓{} ✗{} ?{} │ {shell}",
@@ -530,12 +532,14 @@ mod tests {
                 base_url: String::new(),
                 allow_shell: true,
                 allow_files: false,
+                allow_sysinfo: false,
                 allow_memory: false,
                 allow_process: false,
                 allow_skills: false,
                 allow_mcp: false,
                 allow_web: false,
                 allow_netrepair: false,
+                unconfined_host: false,
                 personality: String::new(),
                 context_window: None,
                 compress_next: false,
@@ -587,11 +591,13 @@ mod tests {
 
     #[test]
     fn status_tiers() {
-        let a = app();
+        let mut a = app();
         assert!(status_text(&a, 80).contains("shell:on"));
         assert!(!status_text(&a, 60).contains("shell:on"));
         assert!(status_text(&a, 60).contains("✓0"));
         assert!(!status_text(&a, 40).contains("✓0"));
+        a.cfg.unconfined_host = true;
+        assert!(status_text(&a, 80).contains("shell:HOST"));
     }
 
     #[test]

@@ -155,6 +155,8 @@ proc consoleSink*(theme: Theme): EventSink =
         (if payload{"refused"}.getBool: ", refused" else: "") & ")"
     of "netrepair.unavailable":
       tag = "WARN"; detail = "netrepair unavailable: " & payload{"reason"}.getStr
+    of "sysinfo.queried":
+      tag = "SYS "; detail = payload{"topic"}.getStr & " (" & $payload{"bytes"}.getInt & " bytes)"
     else:
       tag = "EVT "; detail = kind & " " & short($payload)
     stderr.writeLine(themed(theme, "  " & seqPart & " " & tag & "  " & sanitizeTerminal(detail)))

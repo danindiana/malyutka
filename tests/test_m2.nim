@@ -37,7 +37,8 @@ suite "I13 file tools stay inside the workspace":
     check "read_file" notin toolsFor(c)
     c.allowFiles = true
     let reg = toolsFor(c)
-    for n in ["read_file", "search_files", "write_file", "patch", "todo"]: check n in reg
+    for n in ["list_files", "read_file", "search_files", "write_file", "patch", "todo"]: check n in reg
+    check reg["list_files"].capability.maxEffect == b1LocalReversible
     check reg["read_file"].capability.maxEffect == b1LocalReversible
     check reg["write_file"].capability.maxEffect == b2BroadWorkspace
     check reg["todo"].capability.maxEffect == b0ReadOnly
@@ -132,6 +133,42 @@ suite "I13 file tools stay inside the workspace":
     check rGlob.ok and "src/test_one.nim:1:" in rGlob.output and "src/a.nim" notin rGlob.output
     let rQ = call(reg, cfg, "search_files", %*{"pattern": "needle", "glob": "?.nim"})
     check rQ.ok and "src/a.nim:1:" in rQ.output and "test_one.nim" notin rQ.output
+
+  test "I13 list_files lists workspace tree, obeys depth/glob, skips .git and symlinks":
+    let ws = freshWs("list")
+    let outside = freshWs("list-out")
+    writeFile(outside / "secret.txt", "TOP SECRET")
+    createDir(ws / "src" / "deep")
+    createDir(ws / ".git")
+    writeFile(ws / "README.md", "hi")
+    writeFile(ws / ".hidden", "dot")
+    writeFile(ws / "src" / "a.nim", "code")
+    writeFile(ws / "src" / "deep" / "b.nim", "deep")
+    writeFile(ws / ".git" / "HEAD", "ref")
+    createSymlink(outside, ws / "escape_dir")
+    createSymlink(outside / "secret.txt", ws / "escape_file")
+    let cfg = fcfg(ws); let reg = toolsFor(cfg)
+    let r = call(reg, cfg, "list_files", %*{})
+    check r.ok
+    check "README.md" in r.output
+    check "src/a.nim" in r.output
+    check "src/deep/b.nim" in r.output
+    check ".hidden" notin r.output
+    check ".git" notin r.output
+    check "escape_dir" notin r.output and "escape_file" notin r.output and "secret.txt" notin r.output
+    # max_depth=1 shows only top level
+    let r1 = call(reg, cfg, "list_files", %*{"max_depth": 1})
+    check r1.ok and "README.md" in r1.output and "src/" in r1.output and "src/a.nim" notin r1.output
+    # glob filters files across subdirectories
+    let rg = call(reg, cfg, "list_files", %*{"glob": "*.nim"})
+    check rg.ok and "src/a.nim" in rg.output and "src/deep/b.nim" in rg.output and "README.md" notin rg.output
+    # include_hidden reveals dotfiles but still skips .git
+    let rh = call(reg, cfg, "list_files", %*{"include_hidden": true})
+    check rh.ok and ".hidden" in rh.output and ".git" notin rh.output
+    # traversal & symlink path refused
+    check not call(reg, cfg, "list_files", %*{"path": "../list-out"}).ok
+    check not call(reg, cfg, "list_files", %*{"path": "/etc"}).ok
+    check not call(reg, cfg, "list_files", %*{"path": "escape_dir"}).ok
 
   test "I13 read_file refuses a FIFO without blocking and patch preserves file permissions":
     let ws = freshWs("fifo-mode"); let cfg = fcfg(ws); let reg = toolsFor(cfg)

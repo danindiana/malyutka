@@ -4,7 +4,7 @@
 ## the model (removing a capability removes it from the model's context).
 
 import std/[json, tables]
-import ./[types, sandbox, filetools, memory, latch, process, skills, mcp, web, policy, netrepair]
+import ./[types, sandbox, filetools, memory, latch, process, skills, mcp, web, policy, netrepair, sysinfo]
 export filetools.ToolProc
 
 type
@@ -131,6 +131,29 @@ proc webSearchSpec(state: WebState; cfg: AgentConfig): ToolSpec =
     effectOf: proc(args: JsonNode): EffectClass = b3External,
     run: proc(args: JsonNode; cfg: AgentConfig): ToolResult = runWebSearch(state, args, cfg))
 
+proc sysinfoSpec(): ToolSpec =
+  var topicEnum = newJArray()
+  for t in SysinfoTopics: topicEnum.add %t
+  ToolSpec(
+    capability: Capability(name: "sysinfo", realm: erInProcess, maxEffect: b0ReadOnly),
+    description: "Inspect read-only host and workspace system facts: OS/kernel, CPU/load, " &
+      "memory, mounted host filesystems (disk space and inode counts equivalent to `df -i`, " &
+      "useful for estimating total files on the machine), and workspace file counts. " &
+      "Topics: summary (default), filesystems, disk, inodes, cpu, memory, os, workspace.",
+    parameters: %*{
+      "type": "object",
+      "properties": {
+        "topic": {
+          "type": "string",
+          "enum": topicEnum,
+          "description": "What to inspect (default: summary)."
+        }
+      },
+      "additionalProperties": false
+    },
+    effectOf: proc(args: JsonNode): EffectClass = b0ReadOnly,
+    run: runSysinfo)
+
 proc netRepairSpec(): ToolSpec =
   var verbEnum = newJArray()
   for v in NetrepairAllVerbs: verbEnum.add %v
@@ -242,6 +265,7 @@ proc toolsFor*(cfg: AgentConfig): ToolRegistry =
       shutdown: proc(): int = shutdown(mgr))
   if cfg.allowMcp and cfg.stateDir.len > 0: registerMcp(result, cfg)
   if cfg.allowWeb: registerWeb(result, cfg)
+  if cfg.allowSysinfo: result["sysinfo"] = sysinfoSpec()
   if cfg.allowNetrepair: registerNetrepair(result, cfg)
   if cfg.allowMemory and cfg.stateDir.len > 0:
     result["memory"] = fileSpec("memory",
