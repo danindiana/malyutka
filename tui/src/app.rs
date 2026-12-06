@@ -32,6 +32,7 @@ pub struct Config {
     pub allow_shell: bool,
     pub allow_files: bool,
     pub allow_sysinfo: bool,
+    pub allow_netdiag: bool,
     pub allow_memory: bool,
     pub allow_process: bool,
     pub allow_skills: bool,
@@ -208,6 +209,7 @@ impl App {
             (self.cfg.allow_shell, "--allow-shell"),
             (self.cfg.allow_files, "--allow-files"),
             (self.cfg.allow_sysinfo, "--allow-sysinfo"),
+            (self.cfg.allow_netdiag, "--allow-netdiag"),
             (self.cfg.allow_memory, "--allow-memory"),
             (self.cfg.allow_process, "--allow-process"),
             (self.cfg.allow_skills, "--skills"),
@@ -570,6 +572,27 @@ impl App {
                         .push(Item::Note(format!("sysinfo: {} ({bytes} bytes)", e.s("topic"))));
                 }
             }
+            "netdiag.called" => {
+                let bytes = e.payload.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0);
+                let ok = e.payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+                let tgt = e.s("target");
+                let label = if tgt.is_empty() {
+                    e.s("action")
+                } else {
+                    format!("{} {}", e.s("action"), tgt)
+                };
+                let msg = format!(
+                    "netdiag: {label} ({bytes} bytes{})",
+                    if ok { "" } else { ", failed" }
+                );
+                if ok {
+                    if self.cfg.verbose {
+                        self.items.push(Item::Note(msg));
+                    }
+                } else {
+                    self.items.push(Item::Warn(msg));
+                }
+            }
             "mcp.connected" => {
                 let server = e.s("server");
                 let n = e.payload.get("tools").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -855,6 +878,7 @@ mod tests {
                 allow_shell: false,
                 allow_files: false,
                 allow_sysinfo: false,
+                allow_netdiag: false,
                 allow_memory: false,
                 allow_process: false,
                 allow_skills: false,
@@ -962,6 +986,7 @@ mod picker_tests {
                 allow_shell: false,
                 allow_files: false,
                 allow_sysinfo: false,
+                allow_netdiag: false,
                 allow_memory: false,
                 allow_process: false,
                 allow_skills: false,
@@ -1377,5 +1402,13 @@ mod picker_tests {
             serde_json::json!({"topic": "inodes", "bytes": 420}),
         ));
         assert!(matches!(a.items.last(), Some(Item::Note(t)) if t.contains("sysinfo: inodes")));
+        assert!(!a.run_args("x").contains(&"--allow-netdiag".to_string()));
+        a.cfg.allow_netdiag = true;
+        assert!(a.run_args("x").contains(&"--allow-netdiag".to_string()));
+        a.on_event(ev(
+            "netdiag.called",
+            serde_json::json!({"action": "ping", "target": "1.1.1.1", "bytes": 200, "ok": false}),
+        ));
+        assert!(matches!(a.items.last(), Some(Item::Warn(t)) if t.contains("netdiag: ping 1.1.1.1") && t.contains("failed")));
     }
 }

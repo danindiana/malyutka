@@ -4,7 +4,7 @@
 ## Every Decision names the layer responsible.
 
 import std/[json, strutils]
-import ./[types, urlsafety, netrepair, sysinfo]
+import ./[types, urlsafety, netrepair, sysinfo, netdiag]
 
 type PolicyLayer* = object
   id*: string
@@ -197,6 +197,17 @@ let sysinfoTopicLayer* = PolicyLayer(id: "sysinfo.topic",
         return (vDeny, "unknown sysinfo topic: " & t)
     (vAllow, ""))
 
+let netdiagLayer* = PolicyLayer(id: "netdiag.policy",
+  check: proc(call: ToolCall; cap: Capability; effect: EffectClass;
+              cfg: AgentConfig): tuple[verdict: Verdict, reason: string] =
+    ## Fixed-action read-only host network diagnostics: invalid actions,
+    ## targets, metadata endpoints, or parameter types are DENIED outright.
+    if call.name == "net_diag":
+      let why = validateNetdiagArgs(call.args)
+      if why.len > 0:
+        return (vDeny, why)
+    (vAllow, ""))
+
 proc defaultLayers*(): seq[PolicyLayer] =
   @[confinementLayer, denylistLayer, dangerousLayer, approvalLayer, mcpAskLayer,
-    webUrlLayer, webAskLayer, netrepairAskLayer, sysinfoTopicLayer]
+    webUrlLayer, webAskLayer, netrepairAskLayer, sysinfoTopicLayer, netdiagLayer]

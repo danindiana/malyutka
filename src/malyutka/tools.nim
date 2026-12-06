@@ -4,7 +4,7 @@
 ## the model (removing a capability removes it from the model's context).
 
 import std/[json, tables]
-import ./[types, sandbox, filetools, memory, latch, process, skills, mcp, web, policy, netrepair, sysinfo]
+import ./[types, sandbox, filetools, memory, latch, process, skills, mcp, web, policy, netrepair, sysinfo, netdiag]
 export filetools.ToolProc
 
 type
@@ -154,6 +154,47 @@ proc sysinfoSpec(): ToolSpec =
     effectOf: proc(args: JsonNode): EffectClass = b0ReadOnly,
     run: runSysinfo)
 
+proc netDiagSpec(): ToolSpec =
+  var actEnum = newJArray()
+  for a in NetdiagActions: actEnum.add %a
+  var rrEnum = newJArray()
+  for r in NetdiagRrTypes: rrEnum.add %r
+  var scEnum = newJArray()
+  for s in NetdiagSchemes: scEnum.add %s
+  ToolSpec(
+    capability: Capability(name: "net_diag", realm: erInProcess, maxEffect: b0ReadOnly),
+    description: "Read-only host network troubleshooting toolkit (works even when the shell sandbox " &
+      "has no network or internet is down). Actions: " &
+      "overview (default: interfaces, routes, neighbors, NM devices, resolv.conf, gateway/1.1.1.1/DNS health), " &
+      "interfaces (ip addr + link counters), routes (IPv4/IPv6 routes + rules), neighbors (ARP/NDP cache), " &
+      "dns_config (resolv.conf + nsswitch + resolvectl), nm_status (NetworkManager), " &
+      "link_stats (sysfs carrier/speed/duplex/RX+TX errors/drops; optional iface), " &
+      "sockets (ss -tuln), logs (NetworkManager + systemd-resolved journalctl; optional lines), " &
+      "ping (ICMP probe; target, optional count 1-5, timeout_sec 1-5), " &
+      "dns_lookup (dig/host query; target, optional server IP e.g. 127.0.0.55 or 1.1.1.1, rrtype), " &
+      "traceroute (tracepath/traceroute hops; target, optional max_hops 1-20), " &
+      "tcp_probe (TCP connect latency/errno; target + port 1-65535, optional timeout_sec 1-10), " &
+      "http_probe (HEAD status & DNS/TCP/TLS timing; target, optional scheme https|http, port, timeout_sec).",
+    parameters: %*{
+      "type": "object",
+      "properties": {
+        "action": {"type": "string", "enum": actEnum, "description": "Diagnostic action (default: overview)."},
+        "target": {"type": "string", "description": "Hostname or IPv4/IPv6 for ping, dns_lookup, traceroute, tcp_probe, http_probe."},
+        "server": {"type": "string", "description": "Optional DNS server IP for dns_lookup (e.g. 127.0.0.55, 192.168.1.254, 1.1.1.1)."},
+        "rrtype": {"type": "string", "enum": rrEnum, "description": "Optional DNS record type for dns_lookup (default: A)."},
+        "port": {"type": "integer", "description": "TCP port 1-65535 (required for tcp_probe, optional for http_probe)."},
+        "scheme": {"type": "string", "enum": scEnum, "description": "Optional scheme for http_probe (default: https)."},
+        "iface": {"type": "string", "description": "Optional interface name for link_stats (e.g. eno1)."},
+        "count": {"type": "integer", "description": "Ping packet count 1-5 (default: 3)."},
+        "max_hops": {"type": "integer", "description": "Traceroute max hops 1-20 (default: 15)."},
+        "lines": {"type": "integer", "description": "Log lines 1-100 for logs (default: 40)."},
+        "timeout_sec": {"type": "integer", "description": "Per-probe timeout in seconds."}
+      },
+      "additionalProperties": false
+    },
+    effectOf: proc(args: JsonNode): EffectClass = b0ReadOnly,
+    run: runNetDiag)
+
 proc netRepairSpec(): ToolSpec =
   var verbEnum = newJArray()
   for v in NetrepairAllVerbs: verbEnum.add %v
@@ -266,6 +307,7 @@ proc toolsFor*(cfg: AgentConfig): ToolRegistry =
   if cfg.allowMcp and cfg.stateDir.len > 0: registerMcp(result, cfg)
   if cfg.allowWeb: registerWeb(result, cfg)
   if cfg.allowSysinfo: result["sysinfo"] = sysinfoSpec()
+  if cfg.allowNetdiag: result["net_diag"] = netDiagSpec()
   if cfg.allowNetrepair: registerNetrepair(result, cfg)
   if cfg.allowMemory and cfg.stateDir.len > 0:
     result["memory"] = fileSpec("memory",

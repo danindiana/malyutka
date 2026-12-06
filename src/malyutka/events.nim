@@ -157,6 +157,12 @@ proc consoleSink*(theme: Theme): EventSink =
       tag = "WARN"; detail = "netrepair unavailable: " & payload{"reason"}.getStr
     of "sysinfo.queried":
       tag = "SYS "; detail = payload{"topic"}.getStr & " (" & $payload{"bytes"}.getInt & " bytes)"
+    of "netdiag.called":
+      let tgt = payload{"target"}.getStr
+      tag = "NETD"; detail = payload{"action"}.getStr &
+        (if tgt.len > 0: " " & tgt else: "") &
+        " (" & $payload{"bytes"}.getInt & " bytes" &
+        (if not payload{"ok"}.getBool(true): ", failed" else: "") & ")"
     else:
       tag = "EVT "; detail = kind & " " & short($payload)
     stderr.writeLine(themed(theme, "  " & seqPart & " " & tag & "  " & sanitizeTerminal(detail)))

@@ -150,6 +150,7 @@ pub fn banner(app: &App, width: usize) -> Vec<Line<'static>> {
     for (on, name) in [
         (app.cfg.allow_files, "files"),
         (app.cfg.allow_sysinfo, "sysinfo"),
+        (app.cfg.allow_netdiag, "netdiag"),
         (app.cfg.allow_process, "process"),
         (app.cfg.allow_memory, "memory"),
         (app.cfg.allow_skills, "skills"),
@@ -196,6 +197,7 @@ fn tool_emoji(name: &str) -> &'static str {
         "search_files" => "🔎",
         "todo" => "📋",
         "sysinfo" => "🖥️",
+        "net_diag" => "📡",
         "net_repair" => "🩺",
         "memory" => "🧠",
         "skills_list" | "skill_view" | "skill_save" => "📚",

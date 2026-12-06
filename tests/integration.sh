@@ -650,9 +650,13 @@ export MALYUTKA_STATE_DIR="$WORK/state"
 mkdir -p "$WORK/m11" && cd "$WORK/m11" || exit 2
 echo "hello" > sample.txt
 "$BIN" run --provider:mock --all-tools --json 'all tools smoke' > "$WORK/m11.trace" 2> "$WORK/m11.err"; rc=$?
-if [ "$rc" -eq 0 ] && grep -q '"shell"' "$WORK/m11.trace" && grep -q '"list_files"' "$WORK/m11.trace" && grep -q '"sysinfo"' "$WORK/m11.trace" && grep -q '"process"' "$WORK/m11.trace" && grep -q '"memory"' "$WORK/m11.trace" && grep -q '"skills_list"' "$WORK/m11.trace"; then
-  ok "--all-tools advertises shell, files (incl. list_files), sysinfo, process, memory, and skills"
+if [ "$rc" -eq 0 ] && grep -q '"shell"' "$WORK/m11.trace" && grep -q '"list_files"' "$WORK/m11.trace" && grep -q '"sysinfo"' "$WORK/m11.trace" && grep -q '"net_diag"' "$WORK/m11.trace" && grep -q '"process"' "$WORK/m11.trace" && grep -q '"memory"' "$WORK/m11.trace" && grep -q '"skills_list"' "$WORK/m11.trace"; then
+  ok "--all-tools advertises shell, files (incl. list_files), sysinfo, net_diag, process, memory, and skills"
 else bad "--all-tools smoke (rc=$rc): $(head -1 "$WORK/m11.trace") $(cat "$WORK/m11.err")"; fi
+
+# 20. malyutka netdiag CLI + doctor netdiag line
+"$BIN" doctor 2>/dev/null | grep -q '^netdiag: ' && ok "doctor reports netdiag utilities" || bad "doctor missing netdiag line"
+"$BIN" netdiag interfaces 2>/dev/null | grep -q 'lo' && ok "malyutka netdiag interfaces reports loopback interface" || bad "malyutka netdiag interfaces failed"
 
 echo "integration: $pass passed, $fail failed"
 [ $fail -eq 0 ]

@@ -24,6 +24,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "start a local SearXNG (docker) so web_search works, no key",
     ),
     (
+        "/netdiag",
+        "run host network diagnostics (default: overview; e.g. /netdiag ping 1.1.1.1)",
+    ),
+    (
         "/netrepair",
         "run host netrepaird verb (default: diag; e.g. /netrepair help)",
     ),
@@ -33,7 +37,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/personality", "concise|teacher|kawaii|terse-ops"),
     (
         "/tools",
-        "toggle files|shell|sysinfo|memory|process|skills|mcp|web|netrepair|host",
+        "toggle files|shell|sysinfo|netdiag|memory|process|skills|mcp|web|netrepair|host",
     ),
     ("/skin", "open the skin selector, or /skin <name>"),
     ("/skins", "open the skin selector"),

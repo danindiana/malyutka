@@ -533,6 +533,7 @@ mod tests {
                 allow_shell: true,
                 allow_files: false,
                 allow_sysinfo: false,
+                allow_netdiag: false,
                 allow_memory: false,
                 allow_process: false,
                 allow_skills: false,

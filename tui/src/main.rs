@@ -29,6 +29,8 @@ USAGE: malyutka-tui [OPTIONS]
                           workspace file tools: list_files/read_file/search_files/write_file/patch/todo (default ON)
   --allow-sysinfo / --no-sysinfo
                           read-only host/workspace sysinfo: OS, CPU, RAM, df -i inodes, workspace stats (default ON)
+  --allow-netdiag / --no-netdiag
+                          read-only host network diagnostics: ping, dns_lookup, traceroute, tcp/http probe, ip, ss, nmcli, logs (default ON)
   --skills / --no-skills  skills_list / skill_view / skill_save (default ON; save asks)
   --web / --no-web        web_fetch + web_search (default ON in the TUI; every call asks; needs malyutka_web + libssl;
                           /websetup starts a local SearXNG so search needs no key)
@@ -61,6 +63,7 @@ fn parse_args_from<I: IntoIterator<Item = String>>(args: I) -> Result<ParsedArgs
         allow_shell: true,
         allow_files: true,
         allow_sysinfo: true,
+        allow_netdiag: true,
         allow_memory: true,
         allow_process: true,
         allow_skills: true,
@@ -102,6 +105,8 @@ fn parse_args_from<I: IntoIterator<Item = String>>(args: I) -> Result<ParsedArgs
             "--no-files" => cfg.allow_files = false,
             "--allow-sysinfo" => cfg.allow_sysinfo = true,
             "--no-sysinfo" => cfg.allow_sysinfo = false,
+            "--allow-netdiag" | "--netdiag" => cfg.allow_netdiag = true,
+            "--no-netdiag" => cfg.allow_netdiag = false,
             "--allow-memory" => cfg.allow_memory = true,
             "--no-memory" => cfg.allow_memory = false,
             "--allow-process" => {
@@ -288,6 +293,17 @@ fn run_command(app: &mut App, line: &str, tx: &Sender<Msg>) {
             app.note("starting a local SearXNG with docker (first run pulls the image; this can take a minute)...");
             runner::background_notes(&app.cfg.bin, &["web-setup"], tx.clone());
         }
+        "/netdiag" => {
+            let parts: Vec<&str> = arg.split_whitespace().collect();
+            let mut argv = vec!["netdiag"];
+            if parts.is_empty() {
+                argv.push("overview");
+            } else {
+                argv.extend(parts);
+            }
+            app.note(format!("{}...", argv.join(" ")));
+            runner::background_notes(&app.cfg.bin, &argv, tx.clone());
+        }
         "/netrepair" => {
             let verb = if arg.is_empty() { "diag" } else { arg };
             app.note(format!("netrepair {verb}..."));
@@ -365,6 +381,7 @@ fn run_command(app: &mut App, line: &str, tx: &Sender<Msg>) {
                 "files" => app.cfg.allow_files = !app.cfg.allow_files,
                 "shell" => app.cfg.allow_shell = !app.cfg.allow_shell,
                 "sysinfo" => app.cfg.allow_sysinfo = !app.cfg.allow_sysinfo,
+                "netdiag" => app.cfg.allow_netdiag = !app.cfg.allow_netdiag,
                 "memory" => app.cfg.allow_memory = !app.cfg.allow_memory,
                 "process" => app.cfg.allow_process = !app.cfg.allow_process,
                 "skills" => app.cfg.allow_skills = !app.cfg.allow_skills,
@@ -380,10 +397,11 @@ fn run_command(app: &mut App, line: &str, tx: &Sender<Msg>) {
                 _ => {}
             }
             app.note(format!(
-                "tools: files={} shell={} sysinfo={} memory={} process={} skills={} mcp={} web={} netrepair={} host={}   (toggle: /tools files|shell|sysinfo|memory|process|skills|mcp|web|netrepair|host)",
+                "tools: files={} shell={} sysinfo={} netdiag={} memory={} process={} skills={} mcp={} web={} netrepair={} host={}   (toggle: /tools files|shell|sysinfo|netdiag|memory|process|skills|mcp|web|netrepair|host)",
                 app.cfg.allow_files,
                 app.cfg.allow_shell,
                 app.cfg.allow_sysinfo,
+                app.cfg.allow_netdiag,
                 app.cfg.allow_memory,
                 app.cfg.allow_process,
                 app.cfg.allow_skills,
@@ -862,6 +880,7 @@ mod key_tests {
                 allow_shell: false,
                 allow_files: false,
                 allow_sysinfo: false,
+                allow_netdiag: false,
                 allow_memory: false,
                 allow_process: false,
                 allow_skills: false,
@@ -1013,6 +1032,7 @@ mod key_tests {
         assert!(parsed.cfg.allow_shell);
         assert!(parsed.cfg.allow_files);
         assert!(parsed.cfg.allow_sysinfo);
+        assert!(parsed.cfg.allow_netdiag);
         assert!(parsed.cfg.allow_memory);
         assert!(parsed.cfg.allow_process);
         assert!(parsed.cfg.allow_skills);
@@ -1024,6 +1044,7 @@ mod key_tests {
             "--no-shell".into(),
             "--no-files".into(),
             "--no-sysinfo".into(),
+            "--no-netdiag".into(),
             "--no-memory".into(),
             "--no-process".into(),
             "--no-skills".into(),
@@ -1034,6 +1055,7 @@ mod key_tests {
         assert!(!off.cfg.allow_shell);
         assert!(!off.cfg.allow_files);
         assert!(!off.cfg.allow_sysinfo);
+        assert!(!off.cfg.allow_netdiag);
         assert!(!off.cfg.allow_memory);
         assert!(!off.cfg.allow_process);
         assert!(!off.cfg.allow_skills);
